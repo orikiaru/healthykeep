@@ -296,6 +296,28 @@ describe("工作台账号菜单", () => {
     }
   });
 
+  it("待确认列表断网恢复后收起，历史空正文结束加载", async () => {
+    const page = await browser.newPage();
+    try {
+      await mockAccountApi(page,"member",false);
+      let attempts = 0;
+      await page.route("**/api/import/pending",route => ++attempts === 1 ? route.abort("failed") : route.fulfill({json:{sources:[]}}));
+      await page.route("**/api/analysis/history",route => route.fulfill({json:{entries:[{id:9,title:"早期分析记录"}],hasMore:false}}));
+      await page.route("**/api/analysis/detail?id=9",route => route.fulfill({json:{summary:""}}));
+      await page.goto(url);
+      await page.getByLabel("账号",{exact:true}).fill("member");
+      await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      const panel = page.locator(".pending-imports");
+      await panel.getByText("网络连接失败，请重试。",{exact:false}).waitFor();
+      await panel.getByRole("button",{name:"重新读取"}).click();
+      await panel.waitFor({state:"hidden"});
+      await page.getByText("历史分析记录",{exact:true}).click();
+      await page.getByRole("button",{name:"早期分析记录"}).click();
+      await page.getByText("这条记录没有分析正文。").waitFor();
+    } finally { await page.close(); }
+  });
+
   it("登录预载个人分析列表，按需加载详情", async () => {
     const page = await browser.newPage();
     try {
@@ -308,7 +330,7 @@ describe("工作台账号菜单", () => {
       });
       await page.route("**/api/analysis/detail?id=41", route => {
         ++details;
-        return route.fulfill({json:{summary:"测试用历史分析正文"}});
+        return route.fulfill({json:{summary:"**变化**\n- 测试用历史分析正文\n- **第二条结论**"}});
       });
       await page.goto(url);
       await page.getByLabel("账号",{exact:true}).fill("member");
@@ -321,6 +343,11 @@ describe("工作台账号菜单", () => {
       await page.getByText("历史分析记录",{exact:true}).click();
       await page.getByRole("button",{name:/年.*月.*日.*时.*分.*秒.*中性粒细胞绝对值比对/}).click();
       await page.getByText("测试用历史分析正文").waitFor();
+      assert.equal(await page.getByText("第二条结论",{exact:true}).count(),0);
+      await page.getByRole("button",{name:"下一条"}).click();
+      await page.getByText("第二条结论",{exact:true}).waitFor();
+      await page.getByRole("button",{name:"上一条"}).click();
+      await page.getByText("测试用历史分析正文",{exact:true}).waitFor();
       assert.equal(details,1);
       await page.getByRole("button",{name:"返回记录列表"}).click();
       assert.equal(await page.getByText("测试用历史分析正文").count(),0);

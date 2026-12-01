@@ -1,10 +1,27 @@
 <script setup>
-import {onMounted, onBeforeUnmount, ref, watch} from "vue";
+import {computed, onMounted, onBeforeUnmount, ref, watch} from "vue";
 
+import {readRecord} from "./read-record.js";
 const props = defineProps({api: Function, revision: Number});
 const entries = ref([]), hasMore = ref(false), busy = ref(false), listError = ref("");
 const selected = ref(null), answer = ref(""), detailError = ref("");
 const scopes = {metric:"当前指标历史",source:"所选导入文件",report:"所选日期整份报告",comparison:"报告对比"};
+const loaded = ref(false), reading = ref(false), position = ref(0);
+const items = computed(() => {
+  const rows = [];
+  let heading = "";
+  for (const line of answer.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
+    const title = line.match(/^#{1,6}\s+(.+)$/) || line.match(/^\*\*(.+?)\*\*[:：]?$/);
+    if (title) {
+      heading = title[1];
+    } else {
+      rows.push({heading, text:line.replace(/^[-*•]\s+/, "")});
+    }
+  }
+  if (!rows.length && heading) rows.push({heading:"",text:heading});
+  return rows;
+});
+const item = computed(() => items.value[position.value]);
 let listRequest, detailRequest, refreshTimer;
 function caption(entry) {
   if (!entry.createdAt) return entry.title;
@@ -16,7 +33,7 @@ function caption(entry) {
 function toggle(event) {
   clearInterval(refreshTimer);
   if (event.target.open) {
-    load();
+    if (!busy.value && !loaded.value) load();
     refreshTimer = setInterval(() => {
       if (!selected.value && !busy.value && entries.value.length <= 20) load();
     }, 5000);
@@ -26,13 +43,14 @@ async function load(more = false) {
   listRequest?.abort();
   const request = listRequest = new AbortController();
   busy.value = true;
-  listError.value = "";
   try {
     const cursor = more ? "?id=" + entries.value.at(-1).id : "";
-    const result = await props.api("/api/analysis/history" + cursor,{signal:request.signal});
+    const result = await readRecord(props.api,"/api/analysis/history" + cursor,request.signal);
     if (request.signal.aborted) return;
     entries.value = more ? [...entries.value,...result.entries] : result.entries;
     hasMore.value = result.hasMore;
+    loaded.value = true;
+    listError.value = "";
   } catch (e) {
     if (!request.signal.aborted) listError.value = e.message;
   } finally {
@@ -44,11 +62,15 @@ async function show(entry) {
   const request = detailRequest = new AbortController();
   selected.value = entry;
   answer.value = detailError.value = "";
+  position.value = 0;
+  reading.value = true;
   try {
-    const result = await props.api("/api/analysis/detail?id=" + entry.id,{signal:request.signal});
-    if (!request.signal.aborted) answer.value = result.summary;
+    const result = await readRecord(props.api,"/api/analysis/detail?id=" + entry.id,request.signal);
+    if (!request.signal.aborted) answer.value = result.summary || "";
   } catch (e) {
     if (!request.signal.aborted) detailError.value = e.message;
+  } finally {
+    if (request === detailRequest) reading.value = false;
   }
 }
 function back() {
@@ -67,7 +89,17 @@ onBeforeUnmount(() => { clearInterval(refreshTimer); listRequest?.abort(); detai
       <small>{{ [selected.provider,scopes[selected.scope],selected.throughDay && '截至 ' + selected.throughDay].filter(Boolean).join(' · ') }}</small>
       <p v-if="selected.contextDay">关联日期 {{ selected.contextDay }}</p>
       <p v-if="detailError" role="alert">{{ detailError }} <button type="button" @click="show(selected)">重试</button></p>
-      <p v-else class="analysis-answer">{{ answer || "正在读取分析…" }}</p>
+      <p v-else-if="reading" role="status">正在读取分析…</p>
+      <div v-else-if="item">
+        <h4 v-if="item.heading">{{ item.heading }}</h4>
+        <p class="analysis-answer" aria-live="polite"><template v-for="(part,i) in item.text.split(/(\*\*.+?\*\*)/g)" :key="i"><strong v-if="part.startsWith('**') && part.endsWith('**')">{{ part.slice(2,-2) }}</strong><template v-else>{{ part }}</template></template></p>
+        <nav v-if="items.length > 1" aria-label="分析条目">
+          <button type="button" class="quiet" :disabled="position === 0" @click="position--">上一条</button>
+          第 {{ position + 1 }} / {{ items.length }} 条
+          <button type="button" class="quiet" :disabled="position + 1 >= items.length" @click="position++">下一条</button>
+        </nav>
+      </div>
+      <p v-else>这条记录没有分析正文。</p>
     </div>
     <template v-else>
       <ul v-if="entries.length"><li v-for="entry in entries" :key="entry.id">
@@ -75,7 +107,7 @@ onBeforeUnmount(() => { clearInterval(refreshTimer); listRequest?.abort(); detai
           <small>{{ [entry.provider, scopes[entry.scope]].filter(Boolean).join(' · ') }}</small>
         </button></li></ul>
       <p v-if="listError" role="alert">{{ listError }} <button type="button" @click="load()">重新读取</button></p>
-      <p v-else-if="busy">正在读取记录…</p><p v-else-if="!entries.length">暂无分析记录。</p>
+      <p v-else-if="busy && !loaded">正在读取记录…</p><p v-else-if="!entries.length">暂无分析记录。</p>
       <button v-if="hasMore" type="button" class="quiet" :disabled="busy" @click="load(true)">更早的记录</button>
     </template>
   </details>
