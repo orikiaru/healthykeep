@@ -1,0 +1,39 @@
+rpcdata MemberRow db(members) {
+    0 [db id] [dbkey, autoincrement] uint64_t iId;
+    1 [db name] [dbtype VARCHAR 80] string sName;
+    2 [db digest] [dbtype VARBINARY 64] string sDigest;
+    uniqueindex uq_member_name(sName);
+    uniqueindex uq_member_digest(sDigest);
+}
+rpcdata ReportRow db(reports) {
+    0 [db id] [dbkey, autoincrement] uint64_t iId;
+    1 [db member] uint64_t iMember;
+    2 [db day] [dbtype CHAR 10] string sDay;
+    3 [db revision] uint32_t iRevision;
+    uniqueindex uq_member_day(iMember,sDay);
+}
+rpcdata MetricRow db(report_metrics) {
+    0 [db report_id] [dbkey] uint64_t iReportId;
+    1 [db pos] [dbkey] uint32_t iPos;
+    2 [db code] string sCode;
+    3 [db name] string sName;
+    4 [db value] string sValue;
+    5 [db unit] string sUnit;
+    6 [db reference] string sReference;
+    7 [db parsed] [dbtype TEXT] string sParsed;
+}
+rpcdata SummaryRow db(summaries) {
+    0 [db member] [dbkey] uint64_t iMember;
+    1 [db fingerprint] [dbkey] [dbtype VARBINARY 64] string sFingerprint;
+    2 [db summary] [dbtype TEXT] string sSummary;
+}
+rpcdata UsageRow db(usage) {
+    0 [db member] [dbkey] uint64_t iMember;
+    1 [db day] [dbkey] [dbtype CHAR 10] string sDay;
+    2 [db count] uint32_t iCount;
+}
+rpcdata RecognitionUsageRow db(recognition_usage) {
+    0 [db member] [dbkey] uint64_t iMember;
+    1 [db day] [dbkey] [dbtype CHAR 10] string sDay;
+    2 [db count] uint32_t iCount;
+}

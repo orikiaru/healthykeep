@@ -1,0 +1,13 @@
+{
+  "pages": [
+    "pages/archive/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "家庭体检档案",
+    "navigationBarBackgroundColor": "#f5f4ed",
+    "navigationBarTextStyle": "black"
+  },
+  "networkTimeout": {
+    "request": 90000
+  }
+}

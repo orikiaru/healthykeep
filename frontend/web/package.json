@@ -1,0 +1,23 @@
+{
+  "name": "healthykeep-report-reader",
+  "private": true,
+  "scripts": {
+    "prepare-reader": "node scripts/prepare-reader.cjs",
+    "dev": "vite",
+    "build": "npm run prepare-reader && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/ios": "^8.6.3",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "pdfjs-dist": "4.10.38",
+    "tesseract.js": "6.0.1",
+    "vite": "^7.3.8",
+    "vue": "^3.5.46"
+  }
+}

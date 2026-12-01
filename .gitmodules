@@ -1,0 +1,4 @@
+[submodule "vendor/openidea"]
+	path = vendor/openidea
+	url = https://github.com/orikiaru/openidea.git
+	update = checkout

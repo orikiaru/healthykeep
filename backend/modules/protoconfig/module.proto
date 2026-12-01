@@ -1,0 +1,5 @@
+component HealthServer Server {
+}
+module HealthyKeep {
+    component HealthServer;
+}

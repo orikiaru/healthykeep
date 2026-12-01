@@ -1,0 +1,1189 @@
+[
+  {
+    "code": "tc",
+    "name": "总胆固醇",
+    "section": "血脂检查",
+    "units": [
+      "mmol/L",
+      "mg/dL"
+    ],
+    "aliases": [
+      "TC",
+      "血清总胆固醇"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "tg",
+    "name": "甘油三酯",
+    "section": "血脂检查",
+    "units": [
+      "mmol/L",
+      "mg/dL"
+    ],
+    "aliases": [
+      "TG",
+      "血清甘油三酯"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "ldl",
+    "name": "低密度脂蛋白胆固醇",
+    "section": "血脂检查",
+    "units": [
+      "mmol/L",
+      "mg/dL"
+    ],
+    "aliases": [
+      "LDL-C",
+      "低密度脂蛋白胆固醇测定"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "hdl",
+    "name": "高密度脂蛋白胆固醇",
+    "section": "血脂检查",
+    "units": [
+      "mmol/L",
+      "mg/dL"
+    ],
+    "aliases": [
+      "HDL-C"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "fpg",
+    "name": "空腹血糖",
+    "section": "糖代谢",
+    "units": [
+      "mmol/L",
+      "mg/dL"
+    ],
+    "aliases": [
+      "FPG",
+      "空腹葡萄糖"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "glucose",
+    "name": "血糖",
+    "section": "糖代谢",
+    "units": [
+      "mmol/L",
+      "mg/dL"
+    ],
+    "aliases": [
+      "血葡萄糖"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "a1c",
+    "name": "糖化血红蛋白",
+    "section": "糖代谢",
+    "units": [
+      "%",
+      "mmol/mol"
+    ],
+    "aliases": [
+      "HbA1c"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "alt",
+    "name": "丙氨酸氨基转移酶",
+    "section": "肝功能",
+    "units": [
+      "U/L"
+    ],
+    "aliases": [
+      "ALT",
+      "谷丙转氨酶",
+      "血清丙氨酸氨基转移酶"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "ast",
+    "name": "天门冬氨酸氨基转移酶",
+    "section": "肝功能",
+    "units": [
+      "U/L"
+    ],
+    "aliases": [
+      "AST",
+      "谷草转氨酶",
+      "血清天冬氨酸氨基转移酶"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "cr",
+    "name": "血肌酐",
+    "section": "肾功能",
+    "units": [
+      "μmol/L",
+      "mg/dL"
+    ],
+    "aliases": [
+      "血清肌酐"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "ua",
+    "name": "血尿酸",
+    "section": "肾功能",
+    "units": [
+      "μmol/L",
+      "mg/dL"
+    ],
+    "aliases": [
+      "血清尿酸"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "pg1",
+    "name": "胃蛋白酶原Ⅰ",
+    "section": "胃功能",
+    "units": [
+      "ng/mL"
+    ],
+    "aliases": [
+      "PGI",
+      "PG1",
+      "胃蛋白酶原1"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "pg2",
+    "name": "胃蛋白酶原Ⅱ",
+    "section": "胃功能",
+    "units": [
+      "ng/mL"
+    ],
+    "aliases": [
+      "PGII",
+      "PG2",
+      "胃蛋白酶原2"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "bp",
+    "name": "血压",
+    "section": "一般检查",
+    "units": [
+      "mmHg"
+    ],
+    "aliases": [],
+    "policy": "pressure"
+  },
+  {
+    "code": "sbp",
+    "name": "收缩压",
+    "section": "一般检查",
+    "units": [
+      "mmHg"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "dbp",
+    "name": "舒张压",
+    "section": "一般检查",
+    "units": [
+      "mmHg"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "weight",
+    "name": "体重",
+    "section": "一般检查",
+    "units": [
+      "kg"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "bmi",
+    "name": "体质指数",
+    "section": "一般检查",
+    "units": [
+      "kg/m2"
+    ],
+    "aliases": [
+      "BMI",
+      "体重指数",
+      "体重指数BMI"
+    ],
+    "policy": "numeric"
+  },
+  {
+    "code": "urine_protein",
+    "name": "尿蛋白",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [
+      "尿蛋白定性"
+    ],
+    "policy": "qualitative"
+  },
+  {
+    "code": "一般检查/身高",
+    "name": "身高",
+    "section": "一般检查",
+    "units": [
+      "cm",
+      "m"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "内科/心率",
+    "name": "心率",
+    "section": "内科",
+    "units": [
+      "次/分",
+      "bpm"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "眼科/裸眼视力右",
+    "name": "裸眼视力右",
+    "section": "眼科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "眼科/裸眼视力左",
+    "name": "裸眼视力左",
+    "section": "眼科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "眼科/戴镜视力右",
+    "name": "戴镜视力右",
+    "section": "眼科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "眼科/戴镜视力左",
+    "name": "戴镜视力左",
+    "section": "眼科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "眼科/右眼眼压",
+    "name": "右眼眼压",
+    "section": "眼科",
+    "units": [
+      "mmHg"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "眼科/左眼眼压",
+    "name": "左眼眼压",
+    "section": "眼科",
+    "units": [
+      "mmHg"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/白细胞",
+    "name": "白细胞",
+    "section": "血常规",
+    "units": [
+      "10^9/L",
+      "×10^9/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/血小板",
+    "name": "血小板",
+    "section": "血常规",
+    "units": [
+      "10^9/L",
+      "×10^9/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/中性粒细胞数",
+    "name": "中性粒细胞数",
+    "section": "血常规",
+    "units": [
+      "10^9/L",
+      "×10^9/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/淋巴细胞数",
+    "name": "淋巴细胞数",
+    "section": "血常规",
+    "units": [
+      "10^9/L",
+      "×10^9/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/单核细胞数",
+    "name": "单核细胞数",
+    "section": "血常规",
+    "units": [
+      "10^9/L",
+      "×10^9/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/嗜酸性粒细胞数",
+    "name": "嗜酸性粒细胞数",
+    "section": "血常规",
+    "units": [
+      "10^9/L",
+      "×10^9/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/嗜碱性粒细胞数",
+    "name": "嗜碱性粒细胞数",
+    "section": "血常规",
+    "units": [
+      "10^9/L",
+      "×10^9/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/中性粒细胞百分比",
+    "name": "中性粒细胞百分比",
+    "section": "血常规",
+    "units": [
+      "%"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/淋巴细胞百分比",
+    "name": "淋巴细胞百分比",
+    "section": "血常规",
+    "units": [
+      "%"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/单核细胞百分比",
+    "name": "单核细胞百分比",
+    "section": "血常规",
+    "units": [
+      "%"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/嗜酸性粒细胞百分比",
+    "name": "嗜酸性粒细胞百分比",
+    "section": "血常规",
+    "units": [
+      "%"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/嗜碱性粒细胞百分比",
+    "name": "嗜碱性粒细胞百分比",
+    "section": "血常规",
+    "units": [
+      "%"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/血小板压积",
+    "name": "血小板压积",
+    "section": "血常规",
+    "units": [
+      "%"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/红细胞",
+    "name": "红细胞",
+    "section": "血常规",
+    "units": [
+      "10^12/L",
+      "×10^12/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/血红蛋白",
+    "name": "血红蛋白",
+    "section": "血常规",
+    "units": [
+      "g/L",
+      "g/dL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/平均血红蛋白浓度",
+    "name": "平均血红蛋白浓度",
+    "section": "血常规",
+    "units": [
+      "g/L",
+      "g/dL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/红细胞压积",
+    "name": "红细胞压积",
+    "section": "血常规",
+    "units": [
+      "%",
+      "L/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/平均红细胞体积",
+    "name": "平均红细胞体积",
+    "section": "血常规",
+    "units": [
+      "fL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/红细胞分布宽度-SD",
+    "name": "红细胞分布宽度-SD",
+    "section": "血常规",
+    "units": [
+      "fL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/血小板平均体积",
+    "name": "血小板平均体积",
+    "section": "血常规",
+    "units": [
+      "fL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/血小板分布宽度",
+    "name": "血小板分布宽度",
+    "section": "血常规",
+    "units": [
+      "fL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血常规/平均血红蛋白量",
+    "name": "平均血红蛋白量",
+    "section": "血常规",
+    "units": [
+      "pg"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血沉/血沉(单)",
+    "name": "血沉(单)",
+    "section": "血沉",
+    "units": [
+      "mm/h"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "尿常规/尿比重",
+    "name": "尿比重",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "尿常规/酸碱度",
+    "name": "酸碱度",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "尿常规/尿胆原",
+    "name": "尿胆原",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "尿常规/隐血",
+    "name": "隐血",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "尿常规/亚硝酸盐",
+    "name": "亚硝酸盐",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "尿常规/尿白细胞",
+    "name": "尿白细胞",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "尿常规/尿糖",
+    "name": "尿糖",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "尿常规/维生素C",
+    "name": "维生素C",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "尿常规/镜检管型",
+    "name": "镜检管型",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "尿常规/镜检结晶",
+    "name": "镜检结晶",
+    "section": "尿常规",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "肾功能/血清尿素",
+    "name": "血清尿素",
+    "section": "肾功能",
+    "units": [
+      "mmol/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "肝功能/谷草/谷丙",
+    "name": "谷草/谷丙",
+    "section": "肝功能",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "肝功能/血清γ-谷氨酰基转移酶",
+    "name": "血清γ-谷氨酰基转移酶",
+    "section": "肝功能",
+    "units": [
+      "U/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "心肌酶谱/血清磷酸肌酸激酶",
+    "name": "血清磷酸肌酸激酶",
+    "section": "心肌酶谱",
+    "units": [
+      "U/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "心肌酶谱/肌酸激酶同工酶（CK-MB）",
+    "name": "肌酸激酶同工酶（CK-MB）",
+    "section": "心肌酶谱",
+    "units": [
+      "U/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "心肌酶谱/乳酸脱氢酶",
+    "name": "乳酸脱氢酶",
+    "section": "心肌酶谱",
+    "units": [
+      "U/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "血脂检查/动脉硬化指数（AI）",
+    "name": "动脉硬化指数（AI）",
+    "section": "血脂检查",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "生化检查/同型半胱氨酸",
+    "name": "同型半胱氨酸",
+    "section": "生化检查",
+    "units": [
+      "μmol/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "胃功能/胃蛋白酶原比值",
+    "name": "胃蛋白酶原比值",
+    "section": "胃功能",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "免疫检查/免疫球蛋白测定IgG",
+    "name": "免疫球蛋白测定IgG",
+    "section": "免疫检查",
+    "units": [
+      "g/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "免疫检查/免疫球蛋白测定IgA",
+    "name": "免疫球蛋白测定IgA",
+    "section": "免疫检查",
+    "units": [
+      "g/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "免疫检查/免疫球蛋白测定IgM",
+    "name": "免疫球蛋白测定IgM",
+    "section": "免疫检查",
+    "units": [
+      "g/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "甲状腺功能/促甲状腺激素(TSH)",
+    "name": "促甲状腺激素(TSH)",
+    "section": "甲状腺功能",
+    "units": [
+      "mIU/L",
+      "μIU/mL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "甲状腺功能/三碘甲状腺原氨酸（T3）",
+    "name": "三碘甲状腺原氨酸（T3）",
+    "section": "甲状腺功能",
+    "units": [
+      "nmol/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "甲状腺功能/甲状腺素（T4）",
+    "name": "甲状腺素（T4）",
+    "section": "甲状腺功能",
+    "units": [
+      "nmol/L"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "肿瘤标志物/甲胎蛋白(AFP)(发光法-定量)",
+    "name": "甲胎蛋白(AFP)(发光法-定量)",
+    "section": "肿瘤标志物",
+    "units": [
+      "ng/mL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "肿瘤标志物/癌胚抗原(CEA)(发光法-定量)",
+    "name": "癌胚抗原(CEA)(发光法-定量)",
+    "section": "肿瘤标志物",
+    "units": [
+      "ng/mL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "肿瘤标志物/神经元特异性烯醇化酶",
+    "name": "神经元特异性烯醇化酶",
+    "section": "肿瘤标志物",
+    "units": [
+      "ng/mL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "肿瘤标志物/前列腺特异性抗原",
+    "name": "前列腺特异性抗原",
+    "section": "肿瘤标志物",
+    "units": [
+      "ng/mL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "肿瘤标志物/糖类抗原19-9测定(CA19-9)",
+    "name": "糖类抗原19-9测定(CA19-9)",
+    "section": "肿瘤标志物",
+    "units": [
+      "U/mL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "肿瘤标志物/糖类抗原15-3测定(CA15-3)",
+    "name": "糖类抗原15-3测定(CA15-3)",
+    "section": "肿瘤标志物",
+    "units": [
+      "U/mL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "肿瘤标志物/糖类抗原50测定(CA50)",
+    "name": "糖类抗原50测定(CA50)",
+    "section": "肿瘤标志物",
+    "units": [
+      "U/mL"
+    ],
+    "aliases": [],
+    "policy": "numeric"
+  },
+  {
+    "code": "内科/既往史(内)",
+    "name": "既往史(内)",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/主诉",
+    "name": "主诉",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/个人史",
+    "name": "个人史",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/营养",
+    "name": "营养",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/面容",
+    "name": "面容",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/心律",
+    "name": "心律",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/心音",
+    "name": "心音",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/心脏杂音",
+    "name": "心脏杂音",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/肺部",
+    "name": "肺部",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/肝脏",
+    "name": "肝脏",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/脾脏",
+    "name": "脾脏",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "内科/腹部",
+    "name": "腹部",
+    "section": "内科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/既往史(外)",
+    "name": "既往史(外)",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/手术史名称",
+    "name": "手术史名称",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/外伤史部位",
+    "name": "外伤史部位",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/过敏",
+    "name": "过敏",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/皮肤",
+    "name": "皮肤",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/浅表淋巴结",
+    "name": "浅表淋巴结",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/甲状腺",
+    "name": "甲状腺",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/乳房",
+    "name": "乳房",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/脊柱",
+    "name": "脊柱",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/四肢关节",
+    "name": "四肢关节",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/肛门指诊",
+    "name": "肛门指诊",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/前列腺",
+    "name": "前列腺",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "外科/外生殖器",
+    "name": "外生殖器",
+    "section": "外科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "眼科/辨色能力",
+    "name": "辨色能力",
+    "section": "眼科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "眼科/外眼检查",
+    "name": "外眼检查",
+    "section": "眼科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "耳鼻喉科/耳",
+    "name": "耳",
+    "section": "耳鼻喉科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "耳鼻喉科/鼻",
+    "name": "鼻",
+    "section": "耳鼻喉科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "耳鼻喉科/口咽",
+    "name": "口咽",
+    "section": "耳鼻喉科",
+    "units": [
+      ""
+    ],
+    "aliases": [],
+    "policy": "qualitative"
+  }
+]

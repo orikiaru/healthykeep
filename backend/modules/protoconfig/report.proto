@@ -1,0 +1,76 @@
+rpcdata ReportMetric json {
+    0 [json name] string sName;
+    1 [json value] string sValue;
+    2 [json unit] string sUnit;
+    3 [json reference] string sReference;
+}
+rpcdata ReportDraft json {
+    0 [json day] string sDay;
+    1 [json metrics] vector<ReportMetric> vMetrics;
+}
+rpcdata ReportWrite json {
+    0 [json day] string sDay;
+    1 [json metrics] vector<ReportMetric> vMetrics;
+    2 [json revision] uint32_t iRevision;
+}
+rpcdata ModelSelection json {
+    0 [json provider] string sProvider;
+    1 [json consent] bool bConsent;
+    2 [json text] string sText;
+}
+rpcdata ChatMessage json {
+    0 [json role] string sRole;
+    1 [json content] string sContent;
+}
+rpcdata ChatCompletionRequest json {
+    0 [json model] string sModel;
+    1 [json stream] bool bStream;
+    2 [json messages] vector<ChatMessage> vMessages;
+}
+rpcdata ChatChoice json {
+    0 [json message] ChatMessage stMessage;
+}
+rpcdata ChatCompletionResponse json {
+    0 [json choices] vector<ChatChoice> vChoices;
+}
+rpcdata IndicatorRule json {
+    0 [json code] string sCode;
+    1 [json name] string sName;
+    2 [json section] string sSection;
+    3 [json units] vector<string> vUnits;
+    4 [json aliases] vector<string> vAliases;
+    5 [json policy] string sPolicy;
+}
+rpcdata ParsedReading json {
+    0 [json kind] string sKind;
+    1 [json operator] string sOperator;
+    2 [json number] string sNumber;
+    3 [json systolic] string sSystolic;
+    4 [json diastolic] string sDiastolic;
+}
+rpcdata ArchivedMetric json {
+    0 [json code] string sCode;
+    1 [json name] string sName;
+    2 [json value] string sValue;
+    3 [json unit] string sUnit;
+    4 [json reference] string sReference;
+    5 [json parsed] ParsedReading stParsed;
+}
+rpcdata ArchivedReport json {
+    0 [json id] uint64_t iId;
+    1 [json day] string sDay;
+    2 [json revision] uint32_t iRevision;
+    3 [json metrics] vector<ArchivedMetric> vMetrics;
+}
+rpcdata ImportResult json {
+    0 [json day] string sDay;
+    1 [json metrics] vector<ReportMetric> vMetrics;
+    2 [json attempts] uint32_t iAttempts;
+}
+rpcdata SummaryResult json {
+    0 [json summary] string sSummary;
+    1 [json cached] bool bCached;
+}
+rpcdata ReportRevision json {
+    0 [json revision] uint32_t iRevision;
+}

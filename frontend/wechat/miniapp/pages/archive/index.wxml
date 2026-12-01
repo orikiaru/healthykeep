@@ -1,0 +1,42 @@
+<view class="page">
+  <text class="brand">HealthyKeep</text>
+  <block wx:if="{{!member}}">
+    <view class="title">打开家庭档案</view>
+    <text class="muted">输入档案管理员为你生成的成员访问码。</text>
+    <input password placeholder="成员访问码" value="{{token}}" bindinput="enterToken"/>
+    <button disabled="{{busy}}" bindtap="login">打开档案</button>
+  </block>
+  <block wx:elif="{{editing}}">
+    <view class="title">{{id ? '编辑报告' : '记一次体检'}}</view>
+    <text class="label">体检日期</text>
+    <picker mode="date" value="{{day}}" bindchange="setDay"><view class="date">{{day}}　⌄</view></picker>
+    <view class="card" wx:for="{{metrics}}" wx:for-index="row" wx:for-item="metric" wx:key="rowKey">
+      <view class="row"><text class="heading">指标 {{row+1}}</text><button class="link" wx:if="{{metrics.length>1}}" data-index="{{row}}" bindtap="remove">移除</button></view>
+      <label wx:for="{{fields}}" wx:for-item="field" wx:key="key"><text class="label">{{field.label}}</text><input maxlength="80" data-field="{{field.key}}" data-index="{{row}}" value="{{metric[field.key]}}" bindinput="metricInput"/></label>
+    </view>
+    <button class="secondary" wx:if="{{metrics.length<250}}" bindtap="add">添加指标</button>
+    <button bindtap="save" disabled="{{busy}}">保存报告</button>
+    <button class="link" disabled="{{busy}}" bindtap="cancel">取消</button>
+  </block>
+  <block wx:else>
+    <view class="row"><view class="title">{{member}}的档案</view><button class="link" bindtap="logout" disabled="{{busy}}">切换成员</button></view>
+    <button bindtap="edit" disabled="{{busy}}">＋ 记一次体检</button>
+    <view class="section">最近两次对比</view>
+    <text class="muted" wx:if="{{reports.length<2}}">录入两个不同日期的报告后，这里会显示指标变化。</text>
+    <block wx:else>
+      <view class="dates">{{reports[1].day}}　→　{{reports[0].day}}</view>
+      <view class="card" wx:for="{{comparison}}" wx:key="name">
+        <view class="heading">{{item.name}}</view>
+        <view class="reading">{{item.previous ? item.previous.value : '—'}} {{item.previous.unit}}　→　{{item.current ? item.current.value : '—'}} {{item.current.unit}}</view>
+        <text class="muted">{{item.delta !== null ? '变化量 ' + item.delta + ' ' + item.current.unit : item.note}}</text>
+      </view>
+      <picker disabled="{{busy}}" range="{{providers}}" value="{{providerIndex}}" bindchange="selectProvider"><view class="date">摘要模型　{{providers[providerIndex]}}　⌄</view></picker>
+      <button class="secondary" disabled="{{busy}}" loading="{{busy}}" bindtap="analyze">生成体检摘要</button>
+      <view class="card summary" wx:if="{{summary}}"><text selectable>{{summary}}</text></view>
+    </block>
+    <view class="section">历次报告</view>
+    <text class="muted" wx:if="{{!reports.length}}">还没有体检记录。</text>
+    <button class="report" disabled="{{busy}}" wx:for="{{reports}}" wx:key="id" data-index="{{index}}" bindtap="edit">{{item.day}}<text>{{item.metrics.length}} 项　›</text></button>
+  </block>
+  <view class="error" wx:if="{{error}}">{{error}}</view>
+</view>

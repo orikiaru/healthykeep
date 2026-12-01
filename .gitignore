@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+instance/
+project.private.config.json
+.env
+
+bin/
+build/
+
+node_modules/
+static/reader/
+module/mysql_script/framework/
+
+backend/.framework/
+backend/module/mysql_script/framework/
+frontend/web/static/reader/
+
+# Regenerated from module.proto and the data protocols at configure time.
+backend/modules/include/

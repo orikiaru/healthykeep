@@ -1,0 +1,13 @@
+model_list:
+  - model_name: family-deepseek
+    litellm_params:
+      model: openai/deepseek-flash
+      api_base: https://api.deepseek.com/v1
+      api_key: os.environ/DEEPSEEK_API_KEY
+  - model_name: family-gpt
+    litellm_params:
+      model: openai/gpt-4.1-mini
+      api_key: os.environ/OPENAI_API_KEY
+litellm_settings:
+  num_retries: 0
+  turn_off_message_logging: true
