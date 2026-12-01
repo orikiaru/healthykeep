@@ -5,10 +5,21 @@
 
 void RecognitionProgress::Event(const char* pName, const Json::Value& stValue)
 {
+	if (IsCancelled())
+	{
+		return;
+	}
 	Json::StreamWriterBuilder stWriter;
 	stWriter["indentation"] = "";
 	stWriter["emitUTF8"] = true;
 	m_sPending += std::string("event: ") + pName + "\ndata: " + Json::writeString(stWriter, stValue) + "\n\n";
+}
+
+void RecognitionProgress::Parsing()
+{
+	Json::Value stState;
+	stState["phase"] = "parsing";
+	Event("progress", stState);
 }
 
 void RecognitionProgress::Round(int iRound)
@@ -52,7 +63,7 @@ void RecognitionProgress::CheckActivity()
 	if (auto pSink = m_pUpstream.lock())
 	{
 		m_bIdle = Clock::now() - m_stActivity >= std::chrono::seconds(100);
-		if (m_bIdle || IsCancelled())
+		if (m_bIdle || WorkCancelled())
 		{
 			pSink->Cancel();
 		}
@@ -156,7 +167,7 @@ int32_t ModelStreamSink::Dispatch()
 
 int32_t ModelStreamSink::Write(std::string_view sBytes)
 {
-	if (m_pProgress->IsCancelled() || sBytes.size() > 8 * 1024 * 1024 - m_iBytes)
+	if (m_pProgress->WorkCancelled() || sBytes.size() > 8 * 1024 * 1024 - m_iBytes)
 	{
 		return OI_ERR_PROTOCOL;
 	}

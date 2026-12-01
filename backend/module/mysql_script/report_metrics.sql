@@ -1,5 +1,5 @@
--- oi-mysql-history-v1 [{"columns":[{"name":"code","sql":"LONGBLOB","seq":0,"type":"std::string","json":false,"auto":false},{"name":"name","sql":"LONGBLOB","seq":1,"type":"std::string","json":false,"auto":false},{"name":"value","sql":"LONGBLOB","seq":2,"type":"std::string","json":false,"auto":false},{"name":"unit","sql":"LONGBLOB","seq":3,"type":"std::string","json":false,"auto":false},{"name":"reference","sql":"LONGBLOB","seq":4,"type":"std::string","json":false,"auto":false},{"name":"parsed","sql":"LONGBLOB","seq":5,"type":"ParsedReading","json":false,"auto":false,"nested":{"ParsedReading":{"0":"std::string","1":"std::string","2":"std::string","3":"std::string","4":"std::string"}}},{"name":"source_id","sql":"BIGINT UNSIGNED","seq":6,"type":"uint64_t","json":false,"auto":false},{"name":"report_id","sql":"BIGINT UNSIGNED","seq":8,"type":"uint64_t","json":false,"auto":false},{"name":"pos","sql":"INT UNSIGNED","seq":9,"type":"uint32_t","json":false,"auto":false}],"primary":["report_id","pos"],"indexes":{"idx_metric_source":{"unique":false,"columns":["source_id"]}}}]
--- oi-mysql-sha256 601f832ae8057a2769b94458956bad53b7961756c294ad5e47fe44ded36646c6
+-- oi-mysql-history-v1 [{"columns":[{"name":"code","sql":"LONGBLOB","seq":0,"type":"std::string","json":false,"auto":false},{"name":"name","sql":"LONGBLOB","seq":1,"type":"std::string","json":false,"auto":false},{"name":"value","sql":"LONGBLOB","seq":2,"type":"std::string","json":false,"auto":false},{"name":"unit","sql":"LONGBLOB","seq":3,"type":"std::string","json":false,"auto":false},{"name":"reference","sql":"LONGBLOB","seq":4,"type":"std::string","json":false,"auto":false},{"name":"parsed","sql":"LONGBLOB","seq":5,"type":"ParsedReading","json":false,"auto":false,"nested":{"ParsedReading":{"0":"std::string","1":"std::string","2":"std::string","3":"std::string","4":"std::string"}}},{"name":"source_id","sql":"BIGINT UNSIGNED","seq":6,"type":"uint64_t","json":false,"auto":false},{"name":"report_id","sql":"BIGINT UNSIGNED","seq":8,"type":"uint64_t","json":false,"auto":false},{"name":"pos","sql":"INT UNSIGNED","seq":9,"type":"uint32_t","json":false,"auto":false}],"primary":["report_id","pos"],"indexes":{"idx_metric_source":{"unique":false,"columns":["source_id"]}}},{"columns":[{"name":"code","sql":"LONGBLOB","seq":0,"type":"std::string","json":false,"auto":false},{"name":"name","sql":"LONGBLOB","seq":1,"type":"std::string","json":false,"auto":false},{"name":"value","sql":"LONGBLOB","seq":2,"type":"std::string","json":false,"auto":false},{"name":"unit","sql":"LONGBLOB","seq":3,"type":"std::string","json":false,"auto":false},{"name":"reference","sql":"LONGBLOB","seq":4,"type":"std::string","json":false,"auto":false},{"name":"parsed","sql":"LONGBLOB","seq":5,"type":"ParsedReading","json":false,"auto":false,"nested":{"ParsedReading":{"0":"std::string","1":"std::string","2":"std::string","3":"std::string","4":"std::string"}}},{"name":"source_id","sql":"BIGINT UNSIGNED","seq":6,"type":"uint64_t","json":false,"auto":false},{"name":"report_id","sql":"BIGINT UNSIGNED","seq":8,"type":"uint64_t","json":false,"auto":false},{"name":"pos","sql":"INT UNSIGNED","seq":9,"type":"uint32_t","json":false,"auto":false},{"name":"source_page","sql":"INT UNSIGNED","seq":10,"type":"uint32_t","json":false,"auto":false}],"primary":["report_id","pos"],"indexes":{"idx_metric_source":{"unique":false,"columns":["source_id"]}}}]
+-- oi-mysql-sha256 ff7d634aa59aed4bddab7e5ade23ef58216eaac745773805c1edab72898b843a
 -- Import into the target database with mysql. Keep this file under version control.
 CREATE TABLE IF NOT EXISTS `report_metrics` (
     `code` LONGBLOB NOT NULL,
@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS `report_metrics` (
     `source_id` BIGINT UNSIGNED NOT NULL,
     `report_id` BIGINT UNSIGNED NOT NULL,
     `pos` INT UNSIGNED NOT NULL,
+    `source_page` INT UNSIGNED NOT NULL,
     PRIMARY KEY (`report_id`, `pos`),
     INDEX `idx_metric_source` (`source_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -27,7 +28,8 @@ INSERT INTO _oi_expected_columns VALUES
     ('parsed', 'longblob', 0),
     ('source_id', 'bigint unsigned', 0),
     ('report_id', 'bigint unsigned', 0),
-    ('pos', 'int unsigned', 0);
+    ('pos', 'int unsigned', 0),
+    ('source_page', 'int unsigned', 0);
 SET @oi_error = (SELECT CONCAT('column ', c.COLUMN_NAME, ' differs from protocol')
     FROM information_schema.COLUMNS c LEFT JOIN _oi_expected_columns e ON e.name = BINARY c.COLUMN_NAME
     WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME = 'report_metrics'
@@ -69,6 +71,9 @@ SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABL
     @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `source_id` BIGINT UNSIGNED NOT NULL AFTER `parsed`'));
 SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'report_metrics' AND INDEX_NAME = 'idx_metric_source'),
     @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD INDEX `idx_metric_source` (`source_id`)'));
+-- v2: columns [source_page], indexes []
+SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'report_metrics' AND COLUMN_NAME = 'source_page'),
+    @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `source_page` INT UNSIGNED NOT NULL AFTER `pos`'));
 SET @oi_sql = IF(@oi_error IS NULL AND @oi_changes IS NOT NULL,
     CONCAT('ALTER TABLE `report_metrics` ', @oi_changes), 'DO 0');
 PREPARE oi_migration FROM @oi_sql;

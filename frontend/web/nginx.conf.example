@@ -7,6 +7,6 @@ location /api/ {
     proxy_read_timeout 250s;
     client_max_body_size 8m;
 }
-location ~ \.mjs$ { default_type application/javascript; try_files $uri =404; }
+location ~ \.mjs$ { gzip on; gzip_vary on; gzip_proxied any; gzip_types application/javascript; default_type application/javascript; try_files $uri =404; }
 location ~ \.wasm$ { default_type application/wasm; try_files $uri =404; }
 location / { try_files $uri $uri/ =404; }

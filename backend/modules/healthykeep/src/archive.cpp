@@ -6,7 +6,9 @@
 #include "oi_json.h"
 #include "oi_http_json.h"
 #include "oi_rpcdata_memberrow.h"
+#include "oi_rpcdata_pendingimportrow.h"
 #include "oi_rpcdata_accountrow.h"
+#include "oi_rpcdata_providerkeyrow.h"
 #include "oi_rpcdata_reportsourcerow.h"
 #include "oi_rpcdata_sourcefilerow.h"
 #include "oi_rpcdata_summaryrow.h"
@@ -91,7 +93,7 @@ OI::Coro::TaskResult<int32_t> ArchiveMgr::Transaction(OI::Db::Batch stBatch, std
 OI::Coro::TaskResult<std::vector<OI::RpcData::ArchivedReport>> ArchiveMgr::History(uint64_t iMemberId)
 {
 	std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId)};
-	auto stResult = co_await Query("SELECT r.id,r.day,r.revision,r.sex,m.report_id,m.pos,m.code,m.name,m.value,m.unit,m.`reference`,m.parsed,m.source_id,s.file_name,f.mime_type,f.has_thumbnail "
+	auto stResult = co_await Query("SELECT r.id,r.day,r.revision,r.sex,m.report_id,m.pos,m.code,m.name,m.value,m.unit,m.`reference`,m.parsed,m.source_id,m.source_page,s.file_name,f.mime_type,f.has_thumbnail "
 	                               "FROM reports r JOIN report_metrics m ON m.report_id=r.id LEFT JOIN report_sources s ON s.id=m.source_id AND s.member=r.member "
 	                               "LEFT JOIN source_files f ON f.id=s.file_id AND f.member=r.member WHERE r.member=? ORDER BY r.day DESC,m.pos",
 	    std::move(vParameters));
@@ -162,7 +164,11 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetArchive(uint64_t iMemberId, O
 		stResult.sMember = stMember.sName;
 		stResult.bIsAdmin = stAccount.bIsAdmin;
 		stResult.vProviders = ModelService::Providers();
-		stResult.vDocumentProviders = ModelService::DocumentProviders();
+		OI::RpcData::ProviderKeyRow stKey;
+		stKey.iMember = iMemberId;
+		stKey.sProvider = "DeepSeek";
+		const bool bPersonalDeepSeek = co_await Select(stKey, &OI::RpcData::ProviderKeyRow::iKeyVersion);
+		stResult.vDocumentProviders = ModelService::DocumentProviders(bPersonalDeepSeek);
 		stResult.vComparison.clear();
 		if (vHistory.size() >= 2)
 		{
@@ -255,11 +261,93 @@ OI::Coro::TaskResult<std::string> ArchiveMgr::LoadSummary(uint64_t iMemberId, st
 	co_return stSummary.sSummary;
 }
 
-OI::Coro::TaskResult<int32_t> ArchiveMgr::SaveSummary(uint64_t iMemberId, std::string sFingerprint, std::string sSummary)
+OI::Coro::TaskResult<int32_t> ArchiveMgr::SaveSummary(uint64_t iMemberId, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary)
 {
-	OI::RpcData::SummaryRow stRow(iMemberId, sFingerprint, sSummary);
-	OI::Db::Error stError;
-	const auto iCode = co_await m_pClient->Upsert(stRow, stError);
-	CheckDb(iCode, stError);
-	co_return OI_OK;
+	using OI::Db::Parameter;
+	OI::Db::Batch stBatch;
+	stBatch.Add("INSERT INTO summaries (member,fingerprint,summary) VALUES(?,?,?) ON DUPLICATE KEY UPDATE summary=summaries.summary",
+	    {Parameter(iMemberId), Parameter(stEntry.sFingerprint), Parameter(sSummary)});
+	stBatch.Add("INSERT INTO analysis_history (member,fingerprint,title,provider,scope,through_day,context_day,created_at) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE id=analysis_history.id",
+	    {Parameter(iMemberId), Parameter(stEntry.sFingerprint), Parameter(stEntry.sTitle), Parameter(stEntry.sProvider), Parameter(stEntry.sScope), Parameter(stEntry.sThroughDay), Parameter(stEntry.sContextDay)});
+	co_return co_await Transaction(std::move(stBatch));
+}
+
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ListAnalyses(uint64_t iMemberId, uint64_t iBefore, OI::RpcData::AnalysisList& stResult)
+{
+	std::vector<OI::Db::Parameter> vParams{OI::Db::Parameter(iMemberId)};
+	std::string sSql = "SELECT id,title,provider,scope,through_day,context_day,created_at FROM analysis_history WHERE member=?";
+	if (iBefore)
+	{
+		sSql += " AND id<?";
+		vParams.emplace_back(iBefore);
+	}
+	auto stPage = co_await Query(sSql + " ORDER BY id DESC LIMIT 21", std::move(vParams));
+	stResult.bHasMore = stPage.vRows.size() > 20;
+	for (const auto& stRow : stPage.vRows)
+	{
+		if (stResult.vEntries.size() == 20)
+		{
+			break;
+		}
+		RequestError::Check(stResult.vEntries.emplace_back().FromDbMap(stRow.mCells), 503, "历史分析记录无效");
+	}
+	co_return ServiceStatus{};
+}
+
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ReadAnalysis(uint64_t iMemberId, uint64_t iId, OI::RpcData::SummaryResult& stResult)
+{
+	std::vector<OI::Db::Parameter> vParams{OI::Db::Parameter(iMemberId), OI::Db::Parameter(iId)};
+	const auto stPage = co_await Query("SELECT s.summary FROM analysis_history h JOIN summaries s ON s.member=h.member AND s.fingerprint=h.fingerprint WHERE h.member=? AND h.id=?", std::move(vParams));
+	RequestError::Check(!stPage.vRows.empty(), 404, "未找到分析记录");
+	OI::RpcData::SummaryRow stRow;
+	RequestError::Check(stRow.FromDbMap(stPage.vRows.front().mCells), 503, "历史分析内容无效");
+	stResult.sSummary = std::move(stRow.sSummary);
+	stResult.bCached = true;
+	co_return ServiceStatus{};
+}
+
+OI::Coro::Task ArchiveMgr::ValidateDraftSource(uint64_t iMember, uint64_t iSource)
+{
+	std::vector<OI::Db::Parameter> vParams{iMember, iSource};
+	const auto stRows = co_await Query("SELECT s.id FROM report_sources s JOIN source_files f ON f.id=s.file_id AND f.member=s.member WHERE s.member=? AND s.id=? AND s.expires_at>UNIX_TIMESTAMP() AND f.mime_type='application/pdf'", std::move(vParams));
+	RequestError::Check(!stRows.vRows.empty(), 404, "待识别 PDF 原件不存在");
+}
+
+OI::Coro::Task ArchiveMgr::SavePendingImport(uint64_t iMember, uint64_t iSource, const OI::RpcData::ImportResult& stDraft)
+{
+	OI::Http::Message stJson;
+	RequestError::Check(stJson.SetJson(stDraft) == OI_OK, 500, "无法保存识别草稿");
+	OI::Db::Batch stBatch;
+	SourceStore::LockMember(stBatch, iMember);
+	stBatch.AddExpectAffected(1, "UPDATE report_sources SET expires_at=0 WHERE member=? AND id=? AND expires_at>UNIX_TIMESTAMP()", {iMember, iSource});
+	stBatch.Add("INSERT INTO pending_imports(source_id,member,draft,created_at) VALUES(?,?,?,UNIX_TIMESTAMP())", {iSource,iMember,stJson.sBody});
+	co_await Transaction(std::move(stBatch),409,"来源已变更，请重新选择文件");
+}
+
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::PendingImports(uint64_t iMember, OI::RpcData::PendingImportList& stResult)
+{
+	std::vector<OI::Db::Parameter> vParams{iMember};
+	const auto stRows = co_await Query("SELECT s.id,s.file_name,f.mime_type,f.has_thumbnail FROM pending_imports d JOIN report_sources s ON s.id=d.source_id AND s.member=d.member JOIN source_files f ON f.id=s.file_id AND f.member=s.member WHERE d.member=? ORDER BY d.created_at DESC,d.source_id DESC", std::move(vParams));
+	for (const auto& stRow : stRows.vRows)
+	{
+		OI::RpcData::ReportSourceRow stLink;
+		OI::RpcData::SourceFileRow stFile;
+		RequestError::Check(stLink.FromDbMap(stRow.mCells) && stFile.FromDbMap(stRow.mCells), 503, "待确认原件数据无效");
+		auto& stSource = stResult.vSources.emplace_back();
+		stSource.iId = stLink.iId;
+		stSource.sName = stLink.sFileName;
+		stSource.sMimeType = stFile.sMimeType;
+		stSource.bHasThumbnail = stFile.bHasThumbnail;
+	}
+	co_return ServiceStatus{};
+}
+
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ReadPendingImport(uint64_t iMember, uint64_t iSource, OI::RpcData::ImportResult& stResult)
+{
+	std::vector<OI::Db::Parameter> vParams{iMember,iSource};
+	const auto stRows = co_await Query("SELECT draft FROM pending_imports WHERE member=? AND source_id=?", std::move(vParams));
+	RequestError::Check(!stRows.vRows.empty(), 404, "待确认草稿不存在");
+	OI::RpcData::PendingImportRow stRow;
+	RequestError::Check(stRow.FromDbMap(stRows.vRows.front().mCells) && OI::Rpc::FromJsonText(stRow.sDraft, stResult), 503, "待确认草稿无效");
+	co_return ServiceStatus{};
 }

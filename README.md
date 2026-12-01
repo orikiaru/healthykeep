@@ -4,7 +4,7 @@ HealthyKeep 提供家庭成员的体检档案。Web 和微信小程序是独立�
 
 ## 构建与数据库初始化
 
-在 Linux 仓库根目录执行，准备 CMake 3.20+、C++20 编译器、Python、MySQL 8、Redis 及 openidea 构建所需依赖：
+在 Linux 仓库根目录执行，准备 CMake 3.20+、C++20 编译器、Python、MySQL 8、Redis、PATH 中的 `qpdf` 和 `prlimit`、libcurl 开发库（Debian/Ubuntu 可安装 `libcurl4-openssl-dev`）及 openidea 构建所需依赖。libcurl 多路接口用于文件删除请求：
 
 ```sh
 cmake -S . -B build/service -DCMAKE_BUILD_TYPE=Release
@@ -22,7 +22,7 @@ for sql in backend/module/mysql_script/*.sql; do
 done
 ```
 
-以上循环仅用于空库初始化。已有部署先备份并核对结构，只增量导入新增的 `backend/module/mysql_script/provider_keys.sql`，不要重复执行全量初始化；检查命令退出状态和错误。原 SQLite 数据不自动迁移。
+以上循环仅用于空库初始化。已有部署先备份并核对结构，按部署版本差异增量导入生成的 `provider_keys.sql`、`report_metrics.sql`、`source_pages.sql`、`analysis_history.sql` 和 `pending_imports.sql`，不要重复执行全量初始化；检查命令退出状态和错误。再执行 `backend/tools/backfill-analysis-history.sql` 回填已有分析历史，检查退出状态；先确认生成目录包含所有所需 SQL。原 SQLite 数据不自动迁移。
 
 设置业务进程环境变量：`HEALTHYKEEP_MYSQL_HOST`（默认 `127.0.0.1`）、`HEALTHYKEEP_MYSQL_PORT`（默认 `3306`）、`HEALTHYKEEP_MYSQL_DATABASE`（默认 `healthykeep`）、必填的 `HEALTHYKEEP_MYSQL_USER`、`HEALTHYKEEP_MYSQL_PASSWORD` 和可选的 `HEALTHYKEEP_MYSQL_CA`（CA 文件路径）。通过安全的环境注入方式提供密码。 Redis 地址、端口和超时在 `backend/deploy/config/healthykeep.toml` 的 `[RedisClient]` 中配置；如实例启用认证，通过安全的环境注入方式设置 `HEALTHYKEEP_REDIS_PASSWORD`。部署时应使用专用 Redis 并限制网络访问。
 
@@ -79,11 +79,17 @@ litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
 
 报告可关联来源文件：保存原件及 JPEG 缩略图，并将识别或录入的指标关联到来源。相同成员上传的相同原件按 SHA-256 去重；不同成员的文件各自隔离。编辑报告时可按来源批量移除对应指标。
 
+指标可携带来源文件及 `sourcePage` 页码。从指标入口查看 PDF 时，服务首次按需调用 `qpdf` 截取单页并缓存到 `source_pages`，后续复用缓存；单页访问沿用原件的成员授权。模型未提供页码或识别结果页码不一致时不猜测页码：指标入口从第 1 页开始单页浏览并提示未记录来源页码，可前后翻页；图片使用第一页。查看器可显式下载完整原件。
+
 Web 识别常规报告时，支持文件的模型可以接收 PDF 或图片原件；选择文字模型时，可核对本机 OCR 提取的文字或粘贴报告文字，同意后仅发送文字。常规文件以约 100 KB 为目标，优先压缩图片并保留 PDF 的文字层。CT 和核磁图片单独选择，仅支持文件模型，可按原始清晰度上传原件。每次最多发送 8 MiB，独立解析两次，遇到分歧最多复核一次。平台额度按成员每天识别 12 次、分析 5 次计算，每次实际模型请求计一次；个人模型不计入平台额度，但提供商仍可能返回 429。体检日期上限与每日调用额度均按北京时间计算，每日额度在北京时间零点切换。性别也参与两次识别的核对；无法确认时为未知，草稿由本人核对后保存。AI 推荐标准时只提供该报告性别适用的标准；不能仅凭体检人性别将通用项目判为专属项目。
+
+个人 DeepSeek 默认 `deepseek-flash` 支持文件识别：JPEG、PNG、WebP 图片内联发送；PDF 先上传至提供商进行富版式解析，识别各轮复用文件 ID，结束时尝试删除，并设置一小时到期。提供商的 PDF 解析按页收费。平台转发和个人 GPT 保持原有文件处理方式；真实提供商线路尚待验证。
+
+PDF 识别先保存原始文件，再从所属成员的暂存原件读取并启动识别；识别期间返回页面后，已启动的 PDF 任务继续运行。成功的结果保存在「待确认的 PDF 表单」，下次登录同一账号可继续核对并保存为正式报告；任务进行中服务进程重启不会自动恢复。原件、待确认表单及报告均按登录成员归属隔离，确认保存前不会成为正式报告。请勿将文件、表单内容或凭据写入日志。
 
 识别请求使用同一个 POST 接口：Web 通过 `Accept: text/event-stream` 协商 SSE 实时进度，普通 JSON 客户端仍可使用原有响应。模型增量只向客户端报告识别阶段和输出活动时间，不展示模型增量内容；连续 100 秒无实际输出会超时，每轮最多等待 5 分钟。旧的非流式个人模型接口超时为 75 秒。
 
-每个指标可以展开截至所选日期的历史曲线和原值表。`POST /api/trend` 接收指标代码、截止日期、模型和本次同意标志。服务器从本人的数据库记录构造模型输入，指示模型按单位区分数据，描述趋势与局限，提供复测或就诊沟通建议。按成员、模型、提示词和数据内容缓存，同一输入重复查看可复用结果。
+每个指标可以展开截至所选日期的历史曲线和原值表。趋势分析有三个范围：默认仅当前指标历史；可加上所选日期同一导入文件的指标；或加上所选日期整份报告的指标。切换范围或日期会重置同意，发送前预览日期、项目名、原值、单位和参考范围，不发送文件或 ID。服务器从本人的记录构造输入；提示词要求说明偏离可能的影响，区分指标本身影响与可能提示的情况，结合程度和持续时间作有条件的描述。按成员、模型、提示词和数据内容缓存，同一输入重复查看可复用结果。
 
 
 ## 原生应用构建

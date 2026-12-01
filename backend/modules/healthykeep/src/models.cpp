@@ -82,13 +82,18 @@ std::vector<std::string> ModelService::Providers()
 	return vProviders;
 }
 
-std::vector<std::string> ModelService::DocumentProviders()
+std::vector<std::string> ModelService::DocumentProviders(bool bPersonalDeepSeek)
 {
 	std::vector<std::string> vResult;
 	for (const auto& sProvider : Providers())
 	{
 		const char* pSetting = sProvider == "GPT" ? "HEALTHYKEEP_GPT_DOCUMENTS" : "HEALTHYKEEP_DEEPSEEK_DOCUMENTS";
-		if (ServiceSettings::Environment(pSetting) == "1")
+		bool bEnabled = ServiceSettings::Environment(pSetting) == "1";
+		if (sProvider == "DeepSeek" && bPersonalDeepSeek)
+		{
+			bEnabled = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_MODEL", "deepseek-flash") == "deepseek-flash";
+		}
+		if (bEnabled)
 		{
 			vResult.push_back(sProvider);
 		}
@@ -116,7 +121,19 @@ Json::Value ModelService::DecodeModelObject(std::string sText)
 
 ModelService::DraftPass ModelService::ValidateDraft(std::string sText, const DraftPass* pBaseline, const std::vector<std::string>& vConflicts)
 {
-	const auto stJson = DecodeModelObject(std::move(sText));
+	auto stJson = DecodeModelObject(std::move(sText));
+	if (stJson["metrics"].isArray())
+	{
+		for (auto& stMetric : stJson["metrics"])
+		{
+			if (stMetric.isObject())
+			{
+				const auto& stPage = stMetric["sourcePage"];
+				RequestError::Check(stPage.isNull() || (stPage.isIntegral() && stPage.isUInt()), 422, "指标页码格式错误");
+				stMetric["sourcePage"] = stPage.isNull() ? 0U : stPage.asUInt();
+			}
+		}
+	}
 	OI::RpcData::ReportDraft stDraft;
 	RequestError::Check(stDraft.FromJson(stJson), 422, "返回格式错误");
 	// 模型必须返回完整协议。生成的 FromJson 同时支持客户端的部分字段更新。
@@ -158,6 +175,7 @@ ModelService::DraftPass ModelService::ValidateDraft(std::string sText, const Dra
 		stValue.sValue = stMetric.sValue;
 		stValue.sUnit = stMetric.sUnit;
 		stValue.sReference = stMetric.sReference;
+		stValue.iSourcePage = stMetric.iSourcePage;
 		stPass.mRows[stMetric.sCode] = std::move(stValue);
 	}
 	return stPass;
@@ -216,6 +234,10 @@ OI::RpcData::ImportResult ModelService::Reconcile(const std::vector<DraftPass>& 
 				if (std::tie(stFirst.sName, stFirst.sValue, stFirst.sUnit, stFirst.sReference) == std::tie(stSecond.sName, stSecond.sValue, stSecond.sUnit, stSecond.sReference))
 				{
 					stResult.vMetrics.push_back(stFirst);
+					if (stFirst.iSourcePage != stSecond.iSourcePage)
+					{
+						stResult.vMetrics.back().iSourcePage = 0;
+					}
 					bVoted = true;
 					break;
 				}
@@ -281,17 +303,21 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 	{
 		Json::Value stContent(Json::arrayValue);
 		Json::Value stPart;
-		const std::string sDataUrl = "data:" + sMimeType + ";base64," + sSource;
-		if (sMimeType == "application/pdf")
+		if (sMimeType == "application/pdf" && stRoute.sProvider == "DeepSeek" && !stRoute.sApiKey.empty())
+		{
+			stPart["type"] = "file";
+			stPart["file_id"] = sSource;
+		}
+		else if (sMimeType == "application/pdf")
 		{
 			stPart["type"] = "file";
 			stPart["file"]["filename"] = "report.pdf";
-			stPart["file"]["file_data"] = sDataUrl;
+			stPart["file"]["file_data"] = "data:" + sMimeType + ";base64," + sSource;
 		}
 		else
 		{
 			stPart["type"] = "image_url";
-			stPart["image_url"]["url"] = sDataUrl;
+			stPart["image_url"]["url"] = "data:" + sMimeType + ";base64," + sSource;
 		}
 		if (!vConflicts.empty())
 		{
@@ -312,7 +338,7 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 	std::shared_ptr<ModelStreamSink> pSink;
 	if (pProgress)
 	{
-		RequestError::Check(!pProgress->IsCancelled(), 499, "识别已取消");
+		RequestError::Check(!pProgress->WorkCancelled(), 499, "识别已取消");
 		pSink = std::make_shared<ModelStreamSink>(pProgress);
 		stRequest.pBodySink = pSink;
 		pProgress->Attach(pSink);
@@ -472,14 +498,20 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::Summary(uint64_t 
 	OI::Http::Message stMessage;
 	RequestError::Check(stMessage.SetJson(stFacts) == OI_OK, 500, "摘要生成失败");
 	const auto sInstruction = PromptText(m_stPrompts.vSummary);
-	co_return co_await CachedAnalysis(iMemberId, sProvider, stRoute, sInstruction, stMessage.sBody);
+	OI::RpcData::AnalysisEntry stEntry;
+	stEntry.sTitle = "体检报告对比";
+	stEntry.sThroughDay = vHistory[0].sDay;
+	stEntry.sContextDay = vHistory[1].sDay;
+	stEntry.sScope = "comparison";
+	co_return co_await CachedAnalysis(iMemberId, sProvider, stRoute, sInstruction, stMessage.sBody, std::move(stEntry));
 }
 
-OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(uint64_t iMemberId, const std::string& sProvider, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts)
+OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(uint64_t iMemberId, const std::string& sProvider, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts, OI::RpcData::AnalysisEntry stEntry, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	auto& stManager = ArchiveMgr::Instance();
-	std::string sKey = MemberCredential::Digest(sInstruction + "|" + sProvider + "|" + stRoute.sModel + (stRoute.sApiKey.empty() ? "" : "|personal") + "|" + sFacts);
-	auto sCached = co_await stManager.LoadSummary(iMemberId, sKey);
+	stEntry.sProvider = sProvider;
+	stEntry.sFingerprint = MemberCredential::Digest(sInstruction + "|" + sProvider + "|" + stRoute.sModel + (stRoute.sApiKey.empty() ? "" : "|personal") + "|" + sFacts);
+	auto sCached = co_await stManager.LoadSummary(iMemberId, stEntry.sFingerprint);
 	OI::RpcData::SummaryResult stResult;
 	if (!sCached.empty())
 	{
@@ -489,12 +521,16 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(ui
 	}
 	ModelSlot stSlot(m_stModelInUse);
 	auto sDay = ReportDate::Today();
-	stResult.sSummary = co_await RequestModel(iMemberId, sDay, false, stRoute, sInstruction, sFacts);
-	co_await stManager.SaveSummary(iMemberId, sKey, stResult.sSummary);
+	if (pProgress)
+	{
+		pProgress->Round(0);
+	}
+	stResult.sSummary = co_await RequestModel(iMemberId, sDay, false, stRoute, sInstruction, sFacts, {}, {}, pProgress);
+	co_await stManager.SaveSummary(iMemberId, stEntry, stResult.sSummary);
 	co_return stResult;
 }
 
-OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberId, bool bTls, const OI::RpcData::MetricTrendRequest& stSelection, OI::RpcData::SummaryResult& stResult)
+OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberId, bool bTls, const OI::RpcData::MetricTrendRequest& stSelection, OI::RpcData::SummaryResult& stResult, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	const auto sInstruction = PromptText(m_stPrompts.vTrend);
 	try
@@ -529,10 +565,93 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberI
 			}
 		}
 		RequestError::Check(stFacts.vObservations.size() >= 2, 400, "同一指标至少需要两次记录");
+		const auto& sScope = stSelection.sScope;
+		const bool bContext = sScope == "source" || sScope == "report";
+		const bool bLegacy = !stSelection.sContextDay.empty();
+		std::set<std::string> vDays(stSelection.vDays.begin(), stSelection.vDays.end());
+		const std::set<uint64_t> vFiles(stSelection.vSourceIds.begin(), stSelection.vSourceIds.end());
+		RequestError::Check(bContext || sScope.empty() || sScope == "metric", 400, "趋势分析范围无效");
+		if (bLegacy)
+		{
+			RequestError::Check(bContext && vDays.empty() && vFiles.empty(), 400, "报告范围重复");
+			vDays.insert(stSelection.sContextDay);
+		}
+		else if (sScope == "source")
+		{
+			RequestError::Check(!vFiles.empty() && !vFiles.count(0) && vDays.empty(), 400, "请选择导入文件");
+		}
+		else
+		{
+			RequestError::Check(vFiles.empty() && (bContext != vDays.empty()), 400, "报告日期与分析范围不符");
+		}
+		for (const auto& sDay : vDays)
+		{
+			RequestError::Check(ReportDate::Valid(sDay) && sDay <= stSelection.sThroughDay, 400, "分析日期无效");
+		}
+		Json::Value stPayload;
+		stFacts.ToJson(stPayload);
+		std::string sContextDays;
+		if (bContext)
+		{
+			stPayload["scope"] = sScope;
+			auto& stReports = stPayload["reports"];
+			stReports = Json::arrayValue;
+			std::set<uint64_t> vFoundFiles;
+			for (auto itReport = vHistory.rbegin(); itReport != vHistory.rend(); ++itReport)
+			{
+				const auto& stReport = *itReport;
+				if (stReport.sDay > stSelection.sThroughDay || (!vDays.empty() && !vDays.count(stReport.sDay)))
+				{
+					continue;
+				}
+				uint64_t iLegacySource = 0;
+				if (bLegacy && sScope == "source")
+				{
+					const auto it = std::find_if(stReport.vMetrics.begin(), stReport.vMetrics.end(), [&stSelection](const auto& stMetric)
+					{
+						return stMetric.sCode == stSelection.sCode && !stMetric.sValue.empty();
+					});
+					RequestError::Check(it != stReport.vMetrics.end() && it->iSourceId && (stReport.sSex == itSelected->sSex || IndicatorCatalog::Instance().CommonMetric(*it)), 400, "该记录未关联导入文件");
+					iLegacySource = it->iSourceId;
+				}
+				Json::Value stContext;
+				stContext["day"] = stReport.sDay;
+				auto& stRows = stContext["metrics"];
+				for (const auto& stMetric : stReport.vMetrics)
+				{
+					if (stMetric.sValue.empty() || (sScope == "source" && !vFiles.count(stMetric.iSourceId) && !(iLegacySource && iLegacySource == stMetric.iSourceId)) ||
+					    (stReport.sSex != itSelected->sSex && !IndicatorCatalog::Instance().CommonMetric(stMetric)))
+					{
+						continue;
+					}
+					if (sScope == "source" && !bLegacy)
+					{
+						vFoundFiles.insert(stMetric.iSourceId);
+					}
+					Json::Value stRow;
+					stRow["name"] = stMetric.sName;
+					stRow["value"] = stMetric.sValue;
+					stRow["unit"] = stMetric.sUnit;
+					stRow["reference"] = stMetric.sReference;
+					stRows.append(std::move(stRow));
+				}
+				if (!stRows.empty())
+				{
+					sContextDays += sContextDays.empty() ? stReport.sDay : "、" + stReport.sDay;
+					stReports.append(std::move(stContext));
+				}
+			}
+			RequestError::Check(!stReports.empty() && (vDays.empty() || vDays.size() == stReports.size()) && vFoundFiles == vFiles, 400, "所选范围没有可发送的记录");
+		}
 		OI::Http::Message stMessage;
-		RequestError::Check(stMessage.SetJson(stFacts) == OI_OK, 500, "趋势数据生成失败");
+		RequestError::Check(stMessage.SetJson(stPayload) == OI_OK, 413, "趋势数据过大，请缩小分析范围");
 		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
-		stResult = co_await CachedAnalysis(iMemberId, stSelection.sProvider, stRoute, sInstruction, stMessage.sBody);
+		OI::RpcData::AnalysisEntry stEntry;
+		stEntry.sTitle = stFacts.sName + "比对";
+		stEntry.sThroughDay = stSelection.sThroughDay;
+		stEntry.sContextDay = std::move(sContextDays);
+		stEntry.sScope = sScope.empty() ? "metric" : sScope;
+		stResult = co_await CachedAnalysis(iMemberId, stSelection.sProvider, stRoute, sInstruction, stMessage.sBody, std::move(stEntry), pProgress);
 		co_return ServiceStatus{};
 	}
 	catch (const std::exception& stError)
@@ -660,15 +779,49 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMembe
 	{
 		RequestError::Check(stSelection.bConsent, 400, "请确认向所选模型发送文件");
 		ReportFile::Validate(sMimeType, sFile);
-		const auto vProviders = DocumentProviders();
-		RequestError::Check(std::find(vProviders.begin(), vProviders.end(), stSelection.sProvider) != vProviders.end(), 400, "所选模型未启用原件识别");
 		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
+		const bool bPersonalDeepSeek = stRoute.sProvider == "DeepSeek" && !stRoute.sApiKey.empty();
+		const auto vProviders = DocumentProviders(bPersonalDeepSeek);
+		RequestError::Check(std::find(vProviders.begin(), vProviders.end(), stSelection.sProvider) != vProviders.end(), 400, "所选模型未启用原件识别");
 		ModelSlot stSlot(m_stModelInUse);
+		if (bPersonalDeepSeek && sMimeType == "application/pdf")
+		{
+			const auto sFilesUrl = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_FILES_URL", "https://api.deepseek.com/files");
+			RequestError::Check(sFilesUrl.starts_with("https://"), 503, "个人文件线路需要 HTTPS");
+			if (pProgress)
+			{
+				pProgress->Parsing();
+			}
+			const auto sId = co_await UploadDeepSeekPdf(sFilesUrl, stRoute.sApiKey, sFile);
+			std::exception_ptr pFailure;
+			try
+			{
+				RequestError::Check(!pProgress || !pProgress->WorkCancelled(), 499, "识别已取消");
+				stResult = co_await Import(iMemberId, stRoute, sId, sMimeType, pProgress);
+			}
+			catch (...)
+			{
+				pFailure = std::current_exception();
+			}
+			co_await DeleteDeepSeekPdf(sFilesUrl + "/" + sId, stRoute.sApiKey);
+			if (pFailure)
+			{
+				std::rethrow_exception(pFailure);
+			}
+			co_return ServiceStatus{};
+		}
 		std::string sEncoded(4 * ((sFile.size() + 2) / 3) + 1, '\0');
 		const int iEncoded = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(sEncoded.data()), reinterpret_cast<const unsigned char*>(sFile.data()), static_cast<int>(sFile.size()));
 		RequestError::Check(iEncoded > 0, 500, "文件编码失败");
 		sEncoded.resize(static_cast<size_t>(iEncoded));
 		stResult = co_await Import(iMemberId, stRoute, sEncoded, sMimeType, pProgress);
+		if (sMimeType.starts_with("image/"))
+		{
+			for (auto& stMetric : stResult.vMetrics)
+			{
+				stMetric.iSourcePage = 1;
+			}
+		}
 		co_return ServiceStatus{};
 	}
 	catch (const std::exception& stError)

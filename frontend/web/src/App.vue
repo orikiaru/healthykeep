@@ -13,6 +13,8 @@ import { prepareReportFile } from "./report-compression.js";
 import {readRecognition} from "./recognition-stream.js";
 import RecognitionProgress from "./RecognitionProgress.vue";
 import ModelKeys from "./ModelKeys.vue";
+import PendingImports from "./PendingImports.vue";
+import AnalysisHistory from "./AnalysisHistory.vue";
 import MetricTrend from "./MetricTrend.vue";
 import IndicatorStandards from "./IndicatorStandards.vue";
 import SourceThumbnail from "./SourceThumbnail.vue";
@@ -47,6 +49,8 @@ const access = ref(""),
   selectedFile = ref(null),
   uploadFile = ref(null),
   fileKind = ref("report");
+const historyRevision = ref(0), pendingDraftIds = ref([]);
+const memoryOptions = { account: "只记账号", both: "记住账号和密码", none: "不保存" };
 const reportSources = ref([]), viewingSource = ref(null), removeTarget = ref(null);
 const removalDialog = ref(null), sourcePicker = ref(null);
 const accountMenu = ref(null), accountOrigin = ref("workspace");
@@ -85,11 +89,23 @@ const removalCount = computed(() => {
   return visible + hidden;
 });
 const importProviders = computed(() => fileKind.value === "imaging" ? documentProviders.value : providers.value);
-const sendFile = computed(() => documentProviders.value.includes(provider.value));
+const inputMode = ref("file");
+const acceptsFiles = computed(() => documentProviders.value.includes(provider.value));
+const sendFile = computed(() => acceptsFiles.value && (fileKind.value === "imaging" || inputMode.value === "file"));
+async function refreshKeyRoute(name, configured) {
+  setKeySource(name, configured);
+  const token = access.value;
+  try {
+    const archive = await api("/api/archive");
+    if (token === access.value) documentProviders.value = archive.documentProviders || [];
+  } catch (failure) {
+    if (token === access.value) status.value = failure.message;
+  }
+}
 watch(importProviders, routes => {
   if (!routes.includes(provider.value)) provider.value = routes[0] || "";
 }, {flush: "sync"});
-watch(provider, () => { consent.value = false; });
+watch([provider, sendFile], () => { consent.value = false; }, {flush: "sync"});
 const appendImport = ref(false);
 const awaitingComparison = ref(false);
 const comparisonState = ref(null);
@@ -97,7 +113,10 @@ const sexLabels = { unknown: "未填写", male: "男", female: "女" };
 function reportSex(value) {
   return value === "male" || value === "female" ? value : "unknown";
 }
-const selectedSex = computed(() => reportSex(reports.value.find(item => String(item.id) === selected.value)?.sex));
+const selectedReport = computed(() => reports.value.find(item => String(item.id) === selected.value));
+const selectedSex = computed(() => reportSex(selectedReport.value?.sex));
+const archiveSources = computed(() => new Map(reports.value.flatMap(report =>
+  (report.sources || []).map(source => [source.id, source]))));
 const sameDayReport = computed(() => !editing.value && reports.value.find(item => item.day === day.value));
 let previews = createSourcePreviews(api), sourcePickerRow = null;
 let nextRowKey = 1, nextLocalSourceId = -1;
@@ -505,7 +524,7 @@ async function review(id, decision) {
 }
 function metricRow(x = {}, sourceId = 0) {
   return {
-    key: nextRowKey++, sourceId,
+    key: nextRowKey++, sourceId, sourcePage: Number(x.sourcePage || 0),
     name: x.name || "",
     value: x.value || "",
     unit: x.unit || "",
@@ -513,6 +532,7 @@ function metricRow(x = {}, sourceId = 0) {
   };
 }
 function clearEditor() {
+  pendingDraftIds.value = [];
   removedSources.clear();
   previews.close();
   previews = createSourcePreviews(api);
@@ -537,6 +557,15 @@ function openEditor(item = null) {
   view.value = "editor";
   status.value = "";
 }
+function resumeDraft(source, draft) {
+  openEditor();
+  day.value = draft.day || today();
+  sex.value = reportSex(draft.sex);
+  reportSources.value = [source];
+  pendingDraftIds.value = [source.id];
+  metrics.value = draft.metrics.map(row => metricRow(row, source.id));
+  status.value = "请对照 PDF 原件核对，确认保存后纳入正式报告。";
+}
 async function closeEditor() {
   clearEditor();
   view.value = "workspace";
@@ -556,6 +585,7 @@ function attachFile(event) {
   event.target.value = "";
   if (!file || !sourcePickerRow) return;
   try {
+    sourcePickerRow.sourcePage = 0;
     sourcePickerRow.sourceId = registerLocalFile(checkedSourceFile(file));
     status.value = "";
   } catch (e) {
@@ -627,11 +657,12 @@ async function save() {
           sex: sex.value,
           metrics: rows.map(x => ({
             name: x.name.trim(), value: x.value.trim(), unit: x.unit.trim(), reference: x.reference.trim(),
-            sourceId: ids.get(x.sourceId) ?? x.sourceId,
+            sourceId: ids.get(x.sourceId) ?? x.sourceId, sourcePage: x.sourcePage,
           })),
           revision: editing.value?.revision,
           removeSourceIds: [...removedSources],
           visibilityVersion: editing.value?.visibilityVersion,
+          ...(pendingDraftIds.value.length ? {confirmDraftIds:pendingDraftIds.value} : {}),
         }),
       },
     );
@@ -682,6 +713,7 @@ function openImport(append = false) {
   selectedFile.value = null;
   uploadFile.value = null;
   fileKind.value = "report";
+  inputMode.value = "file";
   consent.value = false;
   view.value = "import";
   status.value = "";
@@ -715,7 +747,8 @@ async function prepareFile(readText = false) {
   reading.value = true;
   status.value = "正在准备文件" + (readText ? "并读取文字…" : "…");
   try {
-    const textTask = readText
+    const originalPdf = file.type === "application/pdf" && sendFile.value;
+    const textTask = readText && !originalPdf
       ? import("./file-reader.js").then(({ readFile }) =>
           readFile(file, c.signal, (message) => {
             if (!c.signal.aborted) status.value = message;
@@ -723,7 +756,7 @@ async function prepareFile(readText = false) {
         )
       : Promise.resolve(source.value);
     const [prepared, textResult] = await Promise.allSettled([
-      prepareReportFile(file, {
+      originalPdf ? Promise.resolve(file) : prepareReportFile(file, {
         preserveDetail: fileKind.value === "imaging",
         signal: c.signal,
       }),
@@ -748,6 +781,7 @@ async function read(event) {
   cancel();
   try {
     const file = event.target.files[0];
+    source.value = "";
     selectedFile.value = file ? checkedSourceFile(file) : null;
   } catch (e) {
     event.target.value = "";
@@ -800,6 +834,18 @@ async function recognize() {
       body = JSON.stringify({...selection, text});
       contentType = "application/json";
     }
+    let storedSource;
+    if (original?.type === "application/pdf") {
+      status.value = "正在保存 PDF 原件…";
+      const saved = await api("/api/report/source?name=" + encodeURIComponent(original.name), {
+        method:"POST", headers:{"Content-Type":original.type}, body:original, signal:c.signal
+      });
+      c.signal.throwIfAborted();
+      storedSource = {id:Number(saved.sourceId),name:original.name,mimeType:original.type,hasThumbnail:saved.hasThumbnail};
+      path += (path.includes("?") ? "&" : "?") + "id=" + storedSource.id;
+      if (sendFile.value && file === original) body = undefined;
+      status.value = "";
+    }
     comparisonState.value = null;
     awaitingComparison.value = true;
     const draft = await api(path, {
@@ -821,7 +867,11 @@ async function recognize() {
       day.value = draft.day || today();
     }
     if (sex.value === "unknown") sex.value = importedSex;
-    const id = original ? registerLocalFile(original) : 0;
+    const id = storedSource?.id || (original ? registerLocalFile(original) : 0);
+    if (storedSource) {
+      pendingDraftIds.value.push(id);
+      reportSources.value.push(storedSource);
+    }
     metrics.value = [...prior, ...draft.metrics.map(row => metricRow(row, id))];
     selectedFile.value = null;
     uploadFile.value = null;
@@ -889,14 +939,14 @@ function printReport() {
           "
       /></label>
       <p v-if="authMode === 'register'">注册后须等待管理员审核通过。</p>
-      <label v-if="authMode === 'login'"
-        >登录信息
-        <select v-model="rememberMode">
-          <option value="account">只记账号（默认）</option>
-          <option value="both">记住账号和密码</option>
-          <option value="none">不保存</option>
-        </select>
-      </label>
+      <details v-if="authMode === 'login'" class="login-memory">
+        <summary>本机登录偏好<span>{{ memoryOptions[rememberMode] }}</span></summary>
+        <div role="radiogroup" aria-label="本机登录偏好">
+          <label v-for="(label, value) in memoryOptions" :key="value">
+            <input v-model="rememberMode" type="radio" name="remember-mode" :value="value" />{{ label }}
+          </label>
+        </div>
+      </details>
       <button :disabled="busy">
         {{ authMode === "login" ? "登录" : "提交注册" }}
       </button>
@@ -914,7 +964,7 @@ function printReport() {
     </form>
     <section v-if="view === 'keys'">
       <button type="button" class="quiet back" @click="leaveAccountPage">← {{ accountReturnLabel }}</button>
-      <ModelKeys :providers="providers" :api="api" @change="setKeySource" />
+      <ModelKeys :providers="providers" :api="api" @change="refreshKeyRoute" />
     </section>
     <form v-if="view === 'password'" @submit.prevent="changePassword">
       <button
@@ -1038,6 +1088,8 @@ function printReport() {
           </button>
         </div>
       </nav>
+      <PendingImports :api="api" @resume="resumeDraft" />
+      <AnalysisHistory :api="api" :revision="historyRevision" />
       <article>
         <div class="mast">
           <small>HEALTH EXAMINATION REPORT</small>
@@ -1052,6 +1104,11 @@ function printReport() {
             >
           </div>
         </div>
+        <details v-if="selectedReport?.sources?.length" class="report-files">
+          <summary>本次报告的导入原件（{{ selectedReport.sources.length }} 份）</summary>
+          <button v-for="source in selectedReport.sources" :key="source.id" type="button" class="quiet"
+            @click="viewingSource = source">{{ source.name }} · 查看与下载</button>
+        </details>
         <div v-if="!selected">还没有体检记录。</div>
         <template v-for="[name, rows] in groups" :key="name"
           ><h2>【{{ name }}】</h2>
@@ -1062,9 +1119,9 @@ function printReport() {
                   v-for="h in [
                     '项目',
                     '本次结果',
-                    '参考值',
                     '上次结果',
                     '变化',
+                    '参考值',
                   ]"
                   :key="h"
                 >
@@ -1083,9 +1140,13 @@ function printReport() {
                 </td>
                 <td :class="{ flag: item.flag }">
                   {{ val(item.current) }} {{ item.flag }}
+                  <button v-if="archiveSources.has(item.current?.sourceId)" type="button" class="quiet"
+                    @click="viewingSource = {...archiveSources.get(item.current.sourceId), sourcePage:item.current.sourcePage}">查看本次{{ item.current.sourcePage ? "第 " + item.current.sourcePage + " 页" : "原件" }}</button>
                 </td>
-                <td>{{ item.current?.reference || "—" }}</td>
-                <td>{{ val(item.previous) }}</td>
+                <td>{{ val(item.previous) }}
+                  <button v-if="archiveSources.has(item.previous?.sourceId)" type="button" class="quiet"
+                    @click="viewingSource = {...archiveSources.get(item.previous.sourceId), sourcePage:item.previous.sourcePage}">查看上次{{ item.previous.sourcePage ? "第 " + item.previous.sourcePage + " 页" : "原件" }}</button>
+                </td>
                 <td>
                   {{ item.note }}
                   {{
@@ -1093,7 +1154,7 @@ function printReport() {
                       ? ""
                       : item.delta + " " + (item.current?.unit || "")
                   }}
-                  <MetricTrend
+                  <MetricTrend @analyzed="historyRevision++"
                     :reports="reports"
                     :row="item"
                     :day="report.day"
@@ -1103,6 +1164,7 @@ function printReport() {
                   <button v-if="isAdmin && (item.current?.code?.startsWith('raw/') || item.previous?.code?.startsWith('raw/'))"
                     type="button" class="quiet" @click="configureRule(item)">设置项目规则</button>
                 </td>
+                <td>{{ item.current?.reference || "—" }}</td>
               </tr>
             </tbody></table
         ></template>
@@ -1140,7 +1202,7 @@ function printReport() {
         >
         <div class="metric-source">
           <label>指标来源
-            <select v-model="metric.sourceId" aria-label="指标来源">
+            <select v-model="metric.sourceId" @change="metric.sourcePage = 0" aria-label="指标来源">
               <option :value="0">手动录入（无附件）</option>
               <option v-for="item in availableSources" :key="item.id" :value="item.id">{{ item.name }}</option>
             </select>
@@ -1174,7 +1236,7 @@ function printReport() {
         </button>
       </div>
     </form>
-    <SourceViewer v-if="view === 'editor' && viewingSource" :key="viewingSource.id"
+    <SourceViewer v-if="(view === 'editor' || view === 'workspace') && viewingSource" :key="viewingSource.id"
       :source="viewingSource" :api="api" @close="viewingSource = null" />
     <dialog v-if="removeTarget" ref="removalDialog" class="remove-dialog" aria-labelledby="remove-title"
       @close="removeTarget = null">
@@ -1215,13 +1277,17 @@ function printReport() {
         >
       </p>
       <label>识别模型
-        <select v-model="provider" :disabled="reading || !importProviders.length">
+        <select v-model="provider" :disabled="reading || !importProviders.length" @change="prepareFile(!sendFile)">
           <option v-for="p in importProviders" :key="p" :value="p">{{ providerLabel(p) }} · {{ documentProviders.includes(p) ? '文件识别' : '文字识别' }}</option>
         </select>
       </label>
+      <label v-if="acceptsFiles && fileKind !== 'imaging'">识别方式
+        <select v-model="inputMode" :disabled="reading" @change="prepareFile(!sendFile)"><option value="file">文件识别（PDF 或图片）</option><option value="text">仅发送文字</option></select>
+      </label>
       <p v-if="!importProviders.length">{{ fileKind === "imaging" ? '当前没有支持影像原件的模型。' : '尚未配置识别模型。' }}</p>
-      <p v-if="selectedFile">保存报告时，指标将关联所选原件。</p>
-      <label v-if="importProviders.length">
+      <p v-if="selectedFile?.type === 'application/pdf'">识别后会保存 PDF 原件和待确认表单，可在下次登录时继续核对。</p>
+      <p v-else-if="selectedFile">保存报告时，指标将关联所选原件。</p>
+      <label v-if="importProviders.length && (!sendFile || selectedFile?.type !== 'application/pdf')">
         {{ sendFile ? "本机识别文字（仅预览）" : "发送给模型的报告文字" }}
         <textarea v-model="source" rows="12" :readonly="sendFile || reading" @input="consent = false"
           :placeholder="sendFile ? '文字读取失败时仍可发送所选文件。' : '可选择文件提取文字，也可直接粘贴报告文字。请核对后再发送。'"></textarea>
@@ -1237,7 +1303,7 @@ function printReport() {
         class="quiet"
         @click="leaveImport"
       >
-        {{ appendImport ? '取消本次识别' : '取消录入' }}
+        {{ awaitingComparison && selectedFile?.type === 'application/pdf' ? '返回，后台继续识别' : appendImport ? '取消本次识别' : '取消录入' }}
       </button>
       <RecognitionProgress v-if="awaitingComparison" :state="comparisonState" />
     </form>

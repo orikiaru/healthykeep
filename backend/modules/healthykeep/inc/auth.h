@@ -24,8 +24,9 @@ class AuthService
 	static OI::Coro::TaskResult<ServiceStatus> Accounts(uint64_t iActorId, OI::RpcData::AccountList& stResult);
 	static OI::Coro::TaskResult<ServiceStatus> Review(uint64_t iActorId, const OI::RpcData::AccountReview& stReview, OI::RpcData::AccountStatus& stResult);
 
-  private:
 	static std::string RandomHex(size_t iBytes);
+
+  private:
 	static int32_t HashPassword(std::string sPassword, std::string sSalt, std::string& sOutput);
 	static OI::Coro::TaskResult<std::string> PasswordHash(std::string sPassword, std::string sSalt);
 	static bool HashEqual(const std::string& sLeft, const std::string& sRight);

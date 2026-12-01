@@ -33,14 +33,63 @@ const path = keyPath + "GPT";
 const plain = "fixture-" + randomBytes(24).toString("hex");
 let streamRound = 0, dsPass = 0, releaseFirst;
 const firstOutputSeen = new Promise(resolve => { releaseFirst = resolve; });
+const pdf = Buffer.alloc(8 * 1024 * 1024, 0xa5);
+pdf.write("%PDF-1.7");
+const png = Buffer.from("89504e470d0a1a0a", "hex");
+let releaseDraft;
+let uploadCount = 0, deleteCount = 0, pdfRounds = 0, imageRounds = 0, rejectChat = false;
 const upstream = https.createServer({
   cert: readFileSync(process.env.HEALTHYKEEP_PERSONAL_CA),
   key: readFileSync(process.env.TEST_TLS_KEY)
 }, async (req, res) => {
   assert.equal(req.headers.authorization, "Bearer " + plain);
-  let body = "";
-  for await (const chunk of req) body += chunk;
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const body = Buffer.concat(chunks);
+  if (req.url === "/files" && req.method === "POST") {
+    const form = await new Response(body, {headers: {"Content-Type": req.headers["content-type"]}}).formData();
+    assert.deepEqual([...form.keys()], ["purpose","expires_after[anchor]","expires_after[seconds]","file"]);
+    assert.equal(form.get("purpose"), "rich_layout_recognition");
+    assert.equal(form.get("expires_after[anchor]"), "created_at");
+    assert.equal(form.get("expires_after[seconds]"), "3600");
+    assert.ok(Buffer.from(await form.get("file").arrayBuffer()).equals(pdf));
+    ++uploadCount;
+    res.setHeader("Content-Type", "application/json");
+    return res.end(JSON.stringify({id:"file-api-fixture-" + uploadCount}));
+  }
+  if (req.method === "DELETE") {
+    assert.equal(req.url, "/files/file-api-fixture-" + uploadCount);
+    ++deleteCount;
+    return res.end("{}");
+  }
   const input = JSON.parse(body);
+  const parts = input.messages.at(-1).content;
+  if (Array.isArray(parts)) {
+    assert.equal(input.model, "deepseek-flash");
+    assert.deepEqual(input.thinking, {type:"disabled"});
+    const file = parts.find(p => p.type === "file");
+    let value = "5.15";
+    if (file) {
+      assert.deepEqual(file, {type:"file",file_id:"file-api-fixture-" + uploadCount});
+      if (rejectChat) { res.writeHead(429); return res.end("fixture"); }
+      ++pdfRounds;
+      if (pdfRounds === 2) value = "5.16";
+      if (pdfRounds === 3) assert.deepEqual(JSON.parse(parts.find(p => p.type === "text").text).conflictFields, ["空腹血葡萄糖"]);
+    } else {
+      assert.equal(parts[0].image_url.url, "data:image/png;base64," + png.toString("base64"));
+      ++imageRounds;
+    }
+    const content = JSON.stringify({day:"",sex:"unknown",metrics:[{name:"空腹血葡萄糖",value,unit:"mmol/L",reference:"3.9—6.1",sourcePage:file ? 2 : 0}]});
+    if (input.stream) {
+      res.writeHead(200, {"Content-Type":"text/event-stream"});
+      res.write('data: {"choices":[{"delta":{"reasoning_content":"working"}}]}\n\n');
+      if (!releaseDraft) await new Promise(resolve => {releaseDraft = resolve;});
+      res.end("data: " + JSON.stringify({choices:[{delta:{content}}]}) + "\n\ndata: [DONE]\n\n");
+      return;
+    }
+    res.setHeader("Content-Type", "application/json");
+    return res.end(JSON.stringify({choices:[{message:{content}}]}));
+  }
   if (input.model === "deepseek-flash") {
     assert.deepEqual(input.thinking, {type:"disabled"});
     ++dsPass;
@@ -143,16 +192,83 @@ try {
   assert.match(wire, /"phase":"waiting","round":3/);
   const refreshed = await login(admin);
   const dsPath = keyPath + "DeepSeek";
-  const dsUpload = (await call("POST", dsPath, refreshed)).data();
-  const dsIv = randomBytes(12);
-  const dsCipher = createCipheriv("aes-256-gcm", Buffer.from(dsUpload.uploadKey, "hex"), dsIv);
-  dsCipher.setAAD(Buffer.from("DeepSeek"));
-  const dsSealed = Buffer.concat([dsCipher.update(plain),dsCipher.final()]);
-  await call("PUT", dsPath, refreshed, {version:dsUpload.version,envelope:Buffer.concat([dsIv,dsCipher.getAuthTag(),dsSealed]).toString("hex")});
+  async function installDeepSeek(token) {
+    const dsUpload = (await call("POST", dsPath, token)).data();
+    const dsIv = randomBytes(12);
+    const dsCipher = createCipheriv("aes-256-gcm", Buffer.from(dsUpload.uploadKey, "hex"), dsIv);
+    dsCipher.setAAD(Buffer.from("DeepSeek"));
+    const dsSealed = Buffer.concat([dsCipher.update(plain),dsCipher.final()]);
+    await call("PUT", dsPath, token, {version:dsUpload.version,envelope:Buffer.concat([dsIv,dsCipher.getAuthTag(),dsSealed]).toString("hex")});
+  }
+  await installDeepSeek(refreshed);
   const dsDraft = await call("POST", "/api/import/draft", refreshed, {provider:"DeepSeek",consent:true,text:"合成转录"});
   assert.equal(dsDraft.data().attempts,3);
   assert.equal(dsDraft.data().metrics[0].value,"60");
+  const document = (type, file, token) => fetch("https://localhost:" + tlsPort + "/api/import/draft?provider=DeepSeek&consent=true", {
+    method:"POST", headers:{Authorization:"Bearer " + token, "Content-Type":type}, body:file
+  });
+  assert.ok((await call("GET","/api/archive",refreshed)).data().documentProviders.includes("DeepSeek"));
+  const parsed = await document("application/pdf", pdf, refreshed);
+  assert.equal(parsed.status, 200);
+  const parsedDraft = await parsed.json();
+  assert.equal(parsedDraft.attempts, 3);
+  assert.equal(parsedDraft.metrics[0].sourcePage,2);
+  assert.equal(parsedDraft.metrics[0].value, "5.15");
+  assert.deepEqual([uploadCount,pdfRounds,deleteCount], [1,3,1]);
+  assert.equal((await document("image/png",png,refreshed)).status, 200);
+  assert.equal(imageRounds, 2);
+  rejectChat = true;
+  assert.equal((await document("application/pdf",pdf,refreshed)).status, 429);
+  assert.deepEqual([uploadCount,deleteCount], [2,2]);
+  rejectChat = false;
+  const draftOwner = await login(credentials);
+  await installDeepSeek(draftOwner);
+  const staged = await fetch("https://localhost:" + tlsPort + "/api/report/source?name=fixture.pdf",{
+    method:"POST",headers:{Authorization:"Bearer " + draftOwner,"Content-Type":"application/pdf"},body:pdf
+  });
+  assert.equal(staged.status,200);
+  const {sourceId} = await staged.json();
+  const detached = new AbortController();
+  const started = await fetch("https://localhost:" + tlsPort + "/api/import/draft?provider=DeepSeek&consent=true&id=" + sourceId,{
+    method:"POST",headers:{Authorization:"Bearer " + draftOwner,"Content-Type":"application/pdf",Accept:"text/event-stream"},signal:detached.signal
+  });
+  const pendingReader = started.body.getReader();
+  let updates = "";
+  while (!updates.includes('"phase":"output"')) {
+    const next = await pendingReader.read();
+    assert.equal(next.done,false);
+    updates += new TextDecoder().decode(next.value);
+  }
+  detached.abort();
+  await pendingReader.cancel().catch(() => {});
+  await new Promise(resolve => setTimeout(resolve,1500));
+  releaseDraft();
+  const returned = await login(credentials);
+  let sources = [];
+  for(let i=0;i<50 && !sources.length;i++) {
+    sources = (await call("GET","/api/import/pending",returned)).data().sources;
+    if (!sources.length) await new Promise(resolve => setTimeout(resolve,100));
+  }
+  assert.ok(sources.some(source => source.id === sourceId && source.name === "fixture.pdf"));
+  const pendingPath = "/api/import/pending?id=" + sourceId;
+  const otherSession = await login(admin);
+  await call("GET",pendingPath,otherSession,undefined,404);
+  assert.deepEqual((await call("GET","/api/import/pending",otherSession)).data().sources,[]);
+  await call("GET","/api/report/source?id=" + sourceId,otherSession,undefined,404);
+  await call("GET",pendingPath,"invalid-session",undefined,401);
+  const pending = (await call("GET",pendingPath,returned)).data();
+  assert.equal(pending.metrics[0].value,"5.15");
+  assert.equal(pending.metrics[0].sourcePage,2);
+  const confirmation = {day:"2018-02-28",sex:"unknown",confirmDraftIds:[sourceId],metrics:pending.metrics.map(m => ({...m,sourceId}))};
+  await call("POST","/api/reports",returned,{...confirmation,day:"invalid"},400);
+  await call("GET",pendingPath,returned);
+  assert.ok(!(await call("GET","/api/archive",returned)).data().reports.some(r => r.day === confirmation.day));
+  await call("POST","/api/reports",returned,confirmation);
+  await call("GET",pendingPath,returned,undefined,404);
+  assert.ok((await call("GET","/api/archive",returned)).data().reports.find(r => r.day === confirmation.day).sources.some(s => s.id === sourceId));
   await call("DELETE", dsPath, refreshed);
+  assert.ok(!(await call("GET","/api/archive",refreshed)).data().documentProviders.includes("DeepSeek"));
+  assert.equal((await document("image/png",png,refreshed)).status,400);
   const failed = await fetch("https://localhost:" + tlsPort + "/api/import/draft", {method:"POST",
     headers:{Accept:"text/event-stream",Authorization:"Bearer " + refreshed,"Content-Type":"application/json"},
     body:JSON.stringify({provider:"GPT",consent:true,text:"error429"})});

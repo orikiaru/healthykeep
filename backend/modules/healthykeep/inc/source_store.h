@@ -16,6 +16,7 @@ class SourceStore
   public:
 	static OI::Coro::TaskResult<ServiceStatus> Stage(uint64_t iMemberId, std::string sName, std::string sMimeType, std::string sBytes, OI::RpcData::SourceUploadResult& stResult);
 	static OI::Coro::TaskResult<ServiceStatus> Read(uint64_t iMemberId, uint64_t iSourceId, bool bThumbnail, SourceFile& stResult);
+	static OI::Coro::Task ReadPage(uint64_t iMemberId, uint64_t iSourceId, uint32_t iPage, SourceFile& stResult);
 	static OI::Coro::TaskResult<ServiceStatus> SaveThumbnail(uint64_t iMemberId, uint64_t iSourceId, std::string sBytes, OI::RpcData::SourceThumbnailResult& stResult);
 	static OI::Coro::TaskResult<ServiceStatus> Discard(uint64_t iMemberId, uint64_t iSourceId, OI::RpcData::SourceDeleteResult& stResult);
 

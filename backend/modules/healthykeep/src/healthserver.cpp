@@ -65,6 +65,9 @@ int32_t HealthServer::Init()
 	Register("GET", "/api/report/source/thumbnail", ReadSource);
 	Register("POST", "/api/summary", Summarize);
 	Register("POST", "/api/trend", AnalyzeTrend);
+	Register("GET", "/api/analysis/history", GetAnalysisHistory);
+	Register("GET", "/api/analysis/detail", GetAnalysisHistory);
+	Register("GET", "/api/import/pending", GetPendingImport);
 	Register("GET", "/api/standards", ListStandards);
 	Register("POST", "/api/admin/standards", SaveStandard);
 	Register("POST", "/api/standards/suggest", SuggestStandard);
@@ -88,7 +91,26 @@ OI::Coro::TaskResult<uint64_t> HealthServer::Authenticate(const OI::Http::Reques
 {
 	stResponse.vHeaders.emplace_back("Cache-Control", "no-store");
 	auto sToken = AccessToken(stRequest);
-	co_return co_await AuthService::Authenticate(sToken, pIsAdmin);
+	const auto iMember = co_await AuthService::Authenticate(sToken, pIsAdmin);
+	const auto sMember = std::to_string(iMember);
+	Json::Value stBody;
+	if (!stRequest.sBody.empty() && stRequest.sContentType.starts_with("application/json"))
+	{
+		RequestError::Check(stRequest.GetJson(stBody) == OI_OK && stBody.isObject(), 400, "请求格式错误");
+	}
+	for (const char* pField : {"memberId", "accountId", "userId"})
+	{
+		for (const auto& [sName, sValue] : stRequest.mQuery)
+		{
+			RequestError::Check(sName != pField || sValue == sMember, 403, "账号与登录会话不符");
+		}
+		if (stBody.isMember(pField))
+		{
+			const auto& stId = stBody[pField];
+			RequestError::Check((stId.isUInt64() && stId.asUInt64() == iMember) || (stId.isString() && stId.asString() == sMember), 403, "账号与登录会话不符");
+		}
+	}
+	co_return iMember;
 }
 
 uint64_t HealthServer::ReadId(const OI::Http::Request& stRequest, const std::string& sKind)
@@ -309,7 +331,20 @@ OI::Coro::Task HealthServer::ReadSource(const OI::Http::Request& stRequest, OI::
 		const auto iMemberId = co_await Authenticate(stRequest, stResponse);
 		const bool bThumbnail = stRequest.sPath == "/api/report/source/thumbnail";
 		SourceFile stFile;
-		const auto stStatus = co_await SourceStore::Read(iMemberId, ReadId(stRequest, "来源"), bThumbnail, stFile);
+		ServiceStatus stStatus;
+		const auto iSource = ReadId(stRequest, "来源");
+		if (const auto* pPage = stRequest.mQuery.Get("page"))
+		{
+			uint32_t iPage = 0;
+			const auto* pEnd = pPage->data() + pPage->size();
+			const auto stParse = std::from_chars(pPage->data(), pEnd, iPage);
+			RequestError::Check(!bThumbnail && stParse.ec == std::errc{} && stParse.ptr == pEnd && iPage > 0, 400, "页码无效");
+			co_await SourceStore::ReadPage(iMemberId, iSource, iPage, stFile);
+		}
+		else
+		{
+			stStatus = co_await SourceStore::Read(iMemberId, iSource, bThumbnail, stFile);
+		}
 		if (stStatus.iCode != OI_OK)
 		{
 			ReplyError(stResponse, stStatus);
@@ -328,6 +363,53 @@ OI::Coro::Task HealthServer::ReadSource(const OI::Http::Request& stRequest, OI::
 	{
 		ReplyError(stResponse, ServiceStatus::FromException(stError));
 	}
+}
+
+namespace
+{
+template<class Result, class Work>
+void StartProgressResponse(OI::Http::Response& stResponse, Work fnWork, bool bContinueOnDisconnect = false)
+{
+	auto pStream = std::make_shared<RecognitionProgress>(bContinueOnDisconnect);
+	auto fnRun = [pStream, fnWork = std::move(fnWork)]() -> OI::Coro::Task
+	{
+		try
+		{
+			Result stResult;
+			const auto stOutcome = co_await fnWork(stResult, pStream);
+			if (stOutcome.iCode)
+			{
+				pStream->Fail(stOutcome.iCode, stOutcome.sErrMsg);
+				co_return;
+			}
+			Json::Value stJson;
+			stResult.ToJson(stJson);
+			pStream->Complete(stJson);
+		}
+		catch (const std::exception& stError)
+		{
+			const auto stFailure = ServiceStatus::FromException(stError);
+			pStream->Fail(stFailure.iCode, stFailure.sErrMsg);
+		}
+	};
+	auto fnWatch = [pWeak = std::weak_ptr<RecognitionProgress>(pStream)]() -> OI::Coro::Task
+	{
+		while (!pWeak.expired())
+		{
+			if (auto pActive = pWeak.lock())
+			{
+				pActive->CheckActivity();
+			}
+			co_await OI::Coro::yield(1000);
+		}
+	};
+	OI::Coro::StartTask(std::move(fnWatch));
+	OI::Coro::StartTask(std::move(fnRun));
+	stResponse.iStatus = 200;
+	stResponse.sContentType = "text/event-stream";
+	stResponse.vHeaders.emplace_back("X-Accel-Buffering", "no");
+	stResponse.pBodySource = std::move(pStream);
+}
 }
 
 OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
@@ -353,59 +435,46 @@ OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI:
 			stSelection.bConsent = pConsent && *pConsent == "true";
 			sMime = stRequest.sContentType;
 		}
+		const uint64_t iDraftSource = stRequest.mQuery.Get("id") ? ReadId(stRequest, "PDF 原件") : 0;
+		if (iDraftSource)
+		{
+			RequestError::Check(stSelection.bConsent, 400, "请确认发送识别请求");
+			co_await ArchiveMgr::Instance().ValidateDraftSource(iMemberId, iDraftSource);
+		}
+		std::string sStoredPdf;
+		if (iDraftSource && sMime == "application/pdf" && stRequest.sBody.empty())
+		{
+			SourceFile stFile;
+			const auto stRead = co_await SourceStore::Read(iMemberId, iDraftSource, false, stFile);
+			RequestError::Check(stRead.iCode == 0, stRead.iCode, stRead.sErrMsg);
+			sStoredPdf = std::move(stFile.sBytes);
+		}
 		const auto* pAccept = stRequest.GetHeader("Accept");
 		if (pAccept && *pAccept == "text/event-stream")
 		{
-			auto pStream = std::make_shared<RecognitionProgress>();
-			std::string sFile = sMime.empty() ? std::string() : stRequest.sBody;
-			auto fnImport = [iMemberId, bTls, stSelection = std::move(stSelection), sMime, sFile = std::move(sFile), pStream]() -> OI::Coro::Task
+			std::string sFile = std::move(sStoredPdf);
+			if (!sMime.empty() && sFile.empty())
 			{
-				try
-				{
-					OI::RpcData::ImportResult stDraft;
-					ServiceStatus stOutcome;
-					if (sMime.empty())
-					{
-						stOutcome = co_await ModelService::ImportDraft(iMemberId, bTls, stSelection, stDraft, pStream);
-					}
-					else
-					{
-						stOutcome = co_await ModelService::ImportDocument(iMemberId, bTls, stSelection, sMime, sFile, stDraft, pStream);
-					}
-					if (stOutcome.iCode)
-					{
-						pStream->Fail(stOutcome.iCode, stOutcome.sErrMsg);
-					}
-					else
-					{
-						Json::Value stJson;
-						stDraft.ToJson(stJson);
-						pStream->Complete(stJson);
-					}
-				}
-				catch (const std::exception& stError)
-				{
-					const auto stFailure = ServiceStatus::FromException(stError);
-					pStream->Fail(stFailure.iCode, stFailure.sErrMsg);
-				}
-			};
-			auto fnWatch = [pWeak = std::weak_ptr<RecognitionProgress>(pStream)]() -> OI::Coro::Task
+				sFile = stRequest.sBody;
+			}
+			auto fnImport = [iMemberId, iDraftSource, bTls, stSelection = std::move(stSelection), sMime, sFile = std::move(sFile)](OI::RpcData::ImportResult& stDraft, const std::shared_ptr<RecognitionProgress>& pStream) -> OI::Coro::TaskResult<ServiceStatus>
 			{
-				while (!pWeak.expired())
+				ServiceStatus stOutcome;
+				if (sMime.empty())
 				{
-					if (auto pActive = pWeak.lock())
-					{
-						pActive->CheckActivity();
-					}
-					co_await OI::Coro::yield(1000);
+					stOutcome = co_await ModelService::ImportDraft(iMemberId, bTls, stSelection, stDraft, pStream);
 				}
+				else
+				{
+					stOutcome = co_await ModelService::ImportDocument(iMemberId, bTls, stSelection, sMime, sFile, stDraft, pStream);
+				}
+				if (!stOutcome.iCode && iDraftSource)
+				{
+					co_await ArchiveMgr::Instance().SavePendingImport(iMemberId, iDraftSource, stDraft);
+				}
+				co_return stOutcome;
 			};
-			OI::Coro::StartTask(std::move(fnWatch));
-			OI::Coro::StartTask(std::move(fnImport));
-			stResponse.iStatus = 200;
-			stResponse.sContentType = "text/event-stream";
-			stResponse.vHeaders.emplace_back("X-Accel-Buffering", "no");
-			stResponse.pBodySource = std::move(pStream);
+			StartProgressResponse<OI::RpcData::ImportResult>(stResponse, std::move(fnImport), iDraftSource != 0);
 			co_return;
 		}
 		if (sMime.empty())
@@ -414,7 +483,11 @@ OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI:
 		}
 		else
 		{
-			stStatus = co_await ModelService::ImportDocument(iMemberId, bTls, stSelection, sMime, stRequest.sBody, stResult);
+			stStatus = co_await ModelService::ImportDocument(iMemberId, bTls, stSelection, sMime, sStoredPdf.empty() ? stRequest.sBody : sStoredPdf, stResult);
+		}
+		if (!stStatus.iCode && iDraftSource)
+		{
+			co_await ArchiveMgr::Instance().SavePendingImport(iMemberId, iDraftSource, stResult);
 		}
 		Reply(stResponse, stStatus, stResult);
 	}
@@ -494,6 +567,57 @@ OI::Coro::Task HealthServer::SuggestStandard(const OI::Http::Request& stRequest,
 	}
 }
 
+OI::Coro::Task HealthServer::GetPendingImport(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
+{
+	try
+	{
+		const auto iMember = co_await Authenticate(stRequest, stResponse);
+		auto& stArchive = ArchiveMgr::Instance();
+		if (stRequest.mQuery.Get("id"))
+		{
+			OI::RpcData::ImportResult stResult;
+			const auto stStatus = co_await stArchive.ReadPendingImport(iMember, ReadId(stRequest, "草稿"), stResult);
+			Reply(stResponse, stStatus, stResult);
+		}
+		else
+		{
+			OI::RpcData::PendingImportList stResult;
+			const auto stStatus = co_await stArchive.PendingImports(iMember, stResult);
+			Reply(stResponse, stStatus, stResult);
+		}
+	}
+	catch (const std::exception& stError)
+	{
+		ReplyError(stResponse, ServiceStatus::FromException(stError));
+	}
+}
+
+OI::Coro::Task HealthServer::GetAnalysisHistory(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
+{
+	try
+	{
+		const auto iMember = co_await Authenticate(stRequest, stResponse);
+		auto& stArchive = ArchiveMgr::Instance();
+		if (stRequest.sPath == "/api/analysis/detail")
+		{
+			OI::RpcData::SummaryResult stResult;
+			const auto stStatus = co_await stArchive.ReadAnalysis(iMember, ReadId(stRequest, "分析记录"), stResult);
+			Reply(stResponse, stStatus, stResult);
+		}
+		else
+		{
+			const auto iBefore = stRequest.mQuery.Get("id") ? ReadId(stRequest, "分页") : 0;
+			OI::RpcData::AnalysisList stResult;
+			const auto stStatus = co_await stArchive.ListAnalyses(iMember, iBefore, stResult);
+			Reply(stResponse, stStatus, stResult);
+		}
+	}
+	catch (const std::exception& stError)
+	{
+		ReplyError(stResponse, ServiceStatus::FromException(stError));
+	}
+}
+
 OI::Coro::Task HealthServer::AnalyzeTrend(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
 {
 	try
@@ -501,6 +625,16 @@ OI::Coro::Task HealthServer::AnalyzeTrend(const OI::Http::Request& stRequest, OI
 		auto iMemberId = co_await Authenticate(stRequest, stResponse);
 		OI::RpcData::MetricTrendRequest stSelection;
 		RequestError::Check(stRequest.GetJson(stSelection) == OI_OK, 400, "请求格式错误");
+		const auto* pAccept = stRequest.GetHeader("Accept");
+		if (pAccept && *pAccept == "text/event-stream")
+		{
+			auto fnAnalyze = [iMemberId, bTls = ProviderKey::TrustedTls(stRequest), stSelection = std::move(stSelection)](OI::RpcData::SummaryResult& stResult, const std::shared_ptr<RecognitionProgress>& pStream)
+			{
+				return ModelService::AnalyzeTrend(iMemberId, bTls, stSelection, stResult, pStream);
+			};
+			StartProgressResponse<OI::RpcData::SummaryResult>(stResponse, std::move(fnAnalyze), true);
+			co_return;
+		}
 		OI::RpcData::SummaryResult stResult;
 		const auto stStatus = co_await ModelService::AnalyzeTrend(iMemberId, ProviderKey::TrustedTls(stRequest), stSelection, stResult);
 		Reply(stResponse, stStatus, stResult);
@@ -529,9 +663,9 @@ OI::Coro::Task HealthServer::Login(const OI::Http::Request& stRequest, OI::Http:
 }
 OI::Coro::Task HealthServer::Logout(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
 {
-	stResponse.vHeaders.emplace_back("Cache-Control", "no-store");
 	try
 	{
+		co_await Authenticate(stRequest, stResponse);
 		auto sToken = AccessToken(stRequest);
 		OI::RpcData::LogoutResult stResult;
 		const auto stStatus = co_await AuthService::Revoke(sToken, stResult);
@@ -544,9 +678,9 @@ OI::Coro::Task HealthServer::Logout(const OI::Http::Request& stRequest, OI::Http
 }
 OI::Coro::Task HealthServer::ChangePassword(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
 {
-	stResponse.vHeaders.emplace_back("Cache-Control", "no-store");
 	try
 	{
+		co_await Authenticate(stRequest, stResponse);
 		auto sToken = AccessToken(stRequest);
 		OI::RpcData::PasswordChange stChange;
 		RequestError::Check(stRequest.GetJson(stChange) == OI_OK, 400, "请求格式错误");

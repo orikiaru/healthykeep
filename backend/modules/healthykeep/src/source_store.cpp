@@ -6,6 +6,13 @@
 #include "oi_rpcdata_reportsourcerow.h"
 #include "oi_rpcdata_sourcefilerow.h"
 #include <algorithm>
+#include "oi_rpcdata_sourcepagerow.h"
+#include <cstdio>
+#include <memory>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 using OI::RpcData::MemberRow;
 using OI::RpcData::ReportSourceRow;
@@ -24,12 +31,13 @@ void SourceStore::LockMember(OI::Db::Batch& stBatch, uint64_t iMemberId)
 
 void SourceStore::RemoveUnusedFiles(OI::Db::Batch& stBatch, uint64_t iMemberId)
 {
+	stBatch.Add("DELETE FROM source_pages WHERE member=? AND NOT EXISTS (SELECT 1 FROM report_sources s WHERE s.id=source_pages.source_id AND s.member=source_pages.member)", {iMemberId});
 	stBatch.Add("DELETE FROM source_files WHERE member=? AND NOT EXISTS (SELECT 1 FROM report_sources s WHERE s.file_id=source_files.id)", {OI::Db::Parameter(iMemberId)});
 }
 
 void SourceStore::RemoveUnreferenced(OI::Db::Batch& stBatch, uint64_t iMemberId)
 {
-	stBatch.Add("DELETE FROM report_sources WHERE member=? AND expires_at=0 AND NOT EXISTS (SELECT 1 FROM report_metrics m WHERE m.source_id=report_sources.id)", {OI::Db::Parameter(iMemberId)});
+	stBatch.Add("DELETE FROM report_sources WHERE member=? AND expires_at=0 AND NOT EXISTS (SELECT 1 FROM pending_imports d WHERE d.source_id=report_sources.id) AND NOT EXISTS (SELECT 1 FROM report_metrics m WHERE m.source_id=report_sources.id)", {OI::Db::Parameter(iMemberId)});
 	RemoveUnusedFiles(stBatch, iMemberId);
 }
 
@@ -178,4 +186,88 @@ OI::Coro::TaskResult<ServiceStatus> SourceStore::Discard(uint64_t iMemberId, uin
 	{
 		co_return ServiceStatus::FromException(stError);
 	}
+}
+
+namespace
+{
+// qpdf needs seekable input. Anonymous temporary files disappear on close.
+int32_t ExtractPdfPage(std::string sOriginal, uint32_t iPage, std::string& sPage)
+{
+	const auto fnClose = [](FILE* pFile) { fclose(pFile); };
+	using File = std::unique_ptr<FILE, decltype(fnClose)>;
+	File pInput(tmpfile(), fnClose);
+	File pOutput(tmpfile(), fnClose);
+	if (!pInput || !pOutput || fwrite(sOriginal.data(), 1, sOriginal.size(), pInput.get()) != sOriginal.size() || fflush(pInput.get()) != 0)
+	{
+		return 503;
+	}
+	rewind(pInput.get());
+	const auto sNumber = std::to_string(iPage);
+	const char* vArgs[] = {"prlimit", "--as=536870912", "--cpu=10", "--fsize=16777215", "--", "qpdf", "--empty", "--pages", "/proc/self/fd/0", sNumber.c_str(), "--", "-", nullptr};
+	posix_spawn_file_actions_t stActions;
+	if (posix_spawn_file_actions_init(&stActions) != 0)
+	{
+		return 503;
+	}
+	pid_t iPid = 0;
+	int iCode = posix_spawn_file_actions_adddup2(&stActions, fileno(pInput.get()), STDIN_FILENO);
+	if (!iCode) iCode = posix_spawn_file_actions_adddup2(&stActions, fileno(pOutput.get()), STDOUT_FILENO);
+	if (!iCode) iCode = posix_spawn_file_actions_addopen(&stActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+	if (!iCode) iCode = posix_spawn_file_actions_addclosefrom_np(&stActions, 3);
+	if (!iCode) iCode = posix_spawn(&iPid, "/usr/bin/prlimit", &stActions, nullptr, const_cast<char**>(vArgs), environ);
+	posix_spawn_file_actions_destroy(&stActions);
+	if (iCode) return 503;
+	int iStatus = 0;
+	pid_t iWait;
+	do
+	{
+		iWait = waitpid(iPid, &iStatus, 0);
+	} while (iWait < 0 && errno == EINTR);
+	if (iWait < 0 || !WIFEXITED(iStatus)) return 422;
+	if (WEXITSTATUS(iStatus) == 127) return 503;
+	if (WEXITSTATUS(iStatus) != 0 && WEXITSTATUS(iStatus) != 3) return 422;
+	if (fseek(pOutput.get(), 0, SEEK_END) != 0) return 503;
+	const long iSize = ftell(pOutput.get());
+	if (iSize <= 0 || iSize > 16777215) return 422;
+	rewind(pOutput.get());
+	sPage.resize(iSize);
+	return fread(sPage.data(), 1, sPage.size(), pOutput.get()) == sPage.size() ? 0 : 503;
+}
+}
+
+OI::Coro::Task SourceStore::ReadPage(uint64_t iMemberId, uint64_t iSourceId, uint32_t iPage, SourceFile& stResult)
+{
+	auto& stArchive = ArchiveMgr::Instance();
+	std::vector<OI::Db::Parameter> vParameters{iMemberId, iSourceId, iPage};
+	auto stRows = co_await stArchive.Query("SELECT p.document FROM source_pages p JOIN report_sources s ON s.id=p.source_id AND s.member=p.member WHERE p.member=? AND p.source_id=? AND p.page_number=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP())", std::move(vParameters));
+	if (!stRows.vRows.empty())
+	{
+		OI::RpcData::SourcePageRow stPage;
+		RequestError::Check(stPage.FromDbMap(stRows.vRows.front().mCells), 503, "来源页读取失败");
+		stResult.sBytes.assign(stPage.stDocument.Data(), stPage.stDocument.Size());
+		stResult.sMimeType = "application/pdf";
+		co_return;
+	}
+	const auto stStatus = co_await Read(iMemberId, iSourceId, false, stResult);
+	RequestError::Check(!stStatus.iCode, stStatus.iCode, stStatus.sErrMsg);
+	if (stResult.sMimeType != "application/pdf")
+	{
+		RequestError::Check(iPage == 1, 404, "图片只有一页");
+		co_return;
+	}
+	std::string sPage;
+	const auto iCode = co_await OI::Coro::RunBlocking(ExtractPdfPage, std::move(stResult.sBytes), iPage, sPage);
+	RequestError::Check(iCode == 0, iCode, "无法提取该页，可下载原件核对页码");
+	OI::RpcData::SourcePageRow stPage;
+	stPage.stDocument.Append(sPage.data(), sPage.size());
+	OI::Db::Picked stFields;
+	RequestError::Check(OI::Db::Pick(stPage, stFields, &OI::RpcData::SourcePageRow::stDocument) == OI_OK, 503, "来源页编码失败");
+	stFields.vParameters.emplace_back(iPage);
+	stFields.vParameters.emplace_back(iSourceId);
+	stFields.vParameters.emplace_back(iMemberId);
+	OI::Db::Batch stBatch;
+	LockMember(stBatch, iMemberId);
+	stBatch.Add("INSERT INTO source_pages(document,page_number,source_id,member) SELECT ?,?,s.id,s.member FROM report_sources s WHERE s.id=? AND s.member=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE source_id=source_pages.source_id", std::move(stFields.vParameters));
+	co_await stArchive.Transaction(std::move(stBatch));
+	stResult.sBytes = std::move(sPage);
 }

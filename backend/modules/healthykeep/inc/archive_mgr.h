@@ -1,5 +1,9 @@
 #pragma once
 #include "app.h"
+#include "oi_rpcdata_analysislist.h"
+#include "oi_rpcdata_pendingimportlist.h"
+#include "oi_rpcdata_importresult.h"
+#include "oi_rpcdata_summaryresult.h"
 #include "oi_rpcdata_archiveresult.h"
 #include "oi_rpcdata_reportresult.h"
 #include "oi_mysql.h"
@@ -16,6 +20,10 @@ class ArchiveMgr
   public:
 	static ArchiveMgr& Instance();
 	void Init();
+	OI::Coro::Task ValidateDraftSource(uint64_t iMember, uint64_t iSource);
+	OI::Coro::Task SavePendingImport(uint64_t iMember, uint64_t iSource, const OI::RpcData::ImportResult& stDraft);
+	OI::Coro::TaskResult<ServiceStatus> PendingImports(uint64_t iMember, OI::RpcData::PendingImportList& stResult);
+	OI::Coro::TaskResult<ServiceStatus> ReadPendingImport(uint64_t iMember, uint64_t iSource, OI::RpcData::ImportResult& stResult);
 	OI::Coro::TaskResult<std::vector<OI::RpcData::ArchivedReport>> History(uint64_t iMemberId);
 	OI::Coro::TaskResult<ServiceStatus> GetArchive(uint64_t iMemberId, OI::RpcData::ArchiveResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> GetReport(uint64_t iMemberId, uint64_t iReportId, OI::RpcData::ReportResult& stResult);
@@ -24,7 +32,9 @@ class ArchiveMgr
 	OI::Coro::TaskResult<int32_t> ReserveModel(uint64_t iMemberId, std::string sDay, bool bImporting);
 	OI::Coro::TaskResult<int32_t> RefundModel(uint64_t iMemberId, std::string sDay, bool bImporting);
 	OI::Coro::TaskResult<std::string> LoadSummary(uint64_t iMemberId, std::string sFingerprint);
-	OI::Coro::TaskResult<int32_t> SaveSummary(uint64_t iMemberId, std::string sFingerprint, std::string sSummary);
+	OI::Coro::TaskResult<int32_t> SaveSummary(uint64_t iMemberId, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary);
+	OI::Coro::TaskResult<ServiceStatus> ListAnalyses(uint64_t iMemberId, uint64_t iBefore, OI::RpcData::AnalysisList& stResult);
+	OI::Coro::TaskResult<ServiceStatus> ReadAnalysis(uint64_t iMemberId, uint64_t iId, OI::RpcData::SummaryResult& stResult);
 
 	OI::Coro::TaskResult<OI::Db::Result> Query(std::string sSql, std::vector<OI::Db::Parameter> vParameters);
 	template <typename RowType, typename... FieldTypes>

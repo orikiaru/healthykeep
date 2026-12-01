@@ -41,3 +41,13 @@
 .remove-dialog h2 { margin: 0 0 10px; }
 .remove-dialog div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .remove-dialog::backdrop { background: #12271f99; }
+
+.login-memory { margin: -6px 0 20px; font-size: 14px; }
+.login-memory summary { display: flex; align-items: center; gap: 8px; min-height: 32px; width: fit-content; color: #52675f; cursor: pointer; list-style: none; }
+.login-memory summary::-webkit-details-marker { display: none; }
+.login-memory summary span { color: #265c4e; }
+.login-memory summary::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+.login-memory[open] summary::after { transform: translateY(2px) rotate(225deg); }
+.login-memory [role="radiogroup"] { display: flex; flex-wrap: wrap; gap: 0 16px; padding: 4px 0; }
+.login-memory label { display: inline-flex; align-items: center; gap: 6px; width: auto; min-height: 36px; cursor: pointer; }
+.login-memory input { width: 16px; height: 16px; margin: 0; accent-color: #00695b; }

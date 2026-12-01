@@ -12,6 +12,7 @@ class RecognitionProgress : public OI::Http::BodySource
 	Clock::time_point m_stActivity = Clock::now();
 	Clock::time_point m_stPublished{};
 	std::weak_ptr<OI::Http::BodySink> m_pUpstream;
+	bool m_bContinueOnDisconnect;
 	bool m_bDone = false;
 	bool m_bIdle = false;
 	int m_iRound = 0;
@@ -19,6 +20,15 @@ class RecognitionProgress : public OI::Http::BodySource
 	void Event(const char* pName, const Json::Value& stValue);
 
   public:
+	explicit RecognitionProgress(bool bContinueOnDisconnect = false)
+	    : m_bContinueOnDisconnect(bContinueOnDisconnect)
+	{
+	}
+	bool WorkCancelled() const
+	{
+		return !m_bContinueOnDisconnect && IsCancelled();
+	}
+	void Parsing();
 	void Round(int iRound);
 	void Attach(const std::shared_ptr<OI::Http::BodySink>& pSink);
 	void Output();

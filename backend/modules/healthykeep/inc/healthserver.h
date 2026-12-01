@@ -27,6 +27,8 @@ class HealthServer : public OI::Http::ServerManager
 	static OI::Coro::Task UpdateReport(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task DeleteReport(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task Summarize(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
+	static OI::Coro::Task GetAnalysisHistory(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
+	static OI::Coro::Task GetPendingImport(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task AnalyzeTrend(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task ListStandards(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task SaveStandard(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);

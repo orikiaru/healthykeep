@@ -52,6 +52,7 @@ class ReportIntake
 		if (!stSaved.iSourceId && stInput.iSourceId)
 		{
 			stSaved.iSourceId = stInput.iSourceId;
+			stSaved.iSourcePage = stInput.iSourcePage;
 			bChanged = true;
 		}
 		return bChanged;
@@ -67,7 +68,7 @@ class ReportIntake
 			{
 				continue;
 			}
-			OI::RpcData::ReportMetric stMetric(stEntry.sName, stEntry.sValue, stEntry.sUnit, stEntry.sReference);
+			OI::RpcData::ReportMetric stMetric(stEntry.sName, stEntry.sValue, stEntry.sUnit, stEntry.sReference, stEntry.iSourceId ? stEntry.iSourcePage : 0);
 			auto stRow = IndicatorCatalog::ParseMetric(stMetric, true);
 			stRow.iSourceId = stEntry.iSourceId;
 			auto [it, bNew] = mPositions.emplace(IndicatorCatalog::Key(stRow.sName), vRows.size());
@@ -159,7 +160,7 @@ class ReportIntake
 	{
 		OI::Db::Picked stFields;
 		RequestError::Check(OI::Db::Pick(stRow, stFields, &ArchivedMetric::iPos, &ArchivedMetric::sCode, &ArchivedMetric::sName,
-		                        &ArchivedMetric::sValue, &ArchivedMetric::sUnit, &ArchivedMetric::sReference, &ArchivedMetric::stParsed, &ArchivedMetric::iSourceId) == OI_OK,
+		                        &ArchivedMetric::sValue, &ArchivedMetric::sUnit, &ArchivedMetric::sReference, &ArchivedMetric::stParsed, &ArchivedMetric::iSourceId, &ArchivedMetric::iSourcePage) == OI_OK,
 		    500, "指标数据库编码失败");
 		std::string sSql = "INSERT INTO report_metrics(report_id," + stFields.sColumns + ") SELECT r.id," + stFields.sMarks + " FROM reports r WHERE r.member=? AND r.day=?";
 		stFields.vParameters.emplace_back(stReport.iMember);
@@ -176,7 +177,7 @@ class ReportIntake
 
 OI::Coro::TaskResult<ArchivedReport> ArchiveMgr::LoadForWrite(uint64_t iMemberId, uint64_t iReportId, const std::string& sDay)
 {
-	std::string sSql = "SELECT r.id,r.member,r.day,r.revision,r.sex,m.report_id,m.pos,m.code,m.name,m.value,m.unit,m.`reference`,m.parsed,m.source_id FROM reports r JOIN report_metrics m ON m.report_id=r.id WHERE r.member=? AND ";
+	std::string sSql = "SELECT r.id,r.member,r.day,r.revision,r.sex,m.report_id,m.pos,m.code,m.name,m.value,m.unit,m.`reference`,m.parsed,m.source_id,m.source_page FROM reports r JOIN report_metrics m ON m.report_id=r.id WHERE r.member=? AND ";
 	std::vector<OI::Db::Parameter> vParameters{iMemberId};
 	if (iReportId)
 	{
@@ -210,12 +211,17 @@ OI::Coro::Task ArchiveMgr::PersistReport(ArchivedReport& stReport, const ReportW
 			vPending.insert(stInputMetric.iSourceId);
 		}
 	}
-	if (!bChanged && vPending.empty())
+	if (!bChanged && vPending.empty() && stInput.vConfirmDraftIds.empty())
 	{
 		co_return;
 	}
 	OI::Db::Batch stBatch;
 	SourceStore::LockMember(stBatch, stReport.iMember);
+	RequestError::Check(stInput.vConfirmDraftIds.size() <= 250, 400, "待确认草稿过多");
+	for (auto iDraft : stInput.vConfirmDraftIds)
+	{
+		stBatch.AddExpectAffected(1, "DELETE FROM pending_imports WHERE member=? AND source_id=?", {stReport.iMember, iDraft});
+	}
 	if (bChanged)
 	{
 		if (!stReport.iId)

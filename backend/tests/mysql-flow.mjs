@@ -58,6 +58,13 @@ const aliceAccount = await newMember('alice');
 const bobAccount = await newMember('bob');
 const alice = aliceAccount.session.token;
 const bob = bobAccount.session.token;
+await api(alice,'GET','archive?accountId=' + aliceAccount.id);
+await api(alice,'GET','archive?accountId=' + bobAccount.id,undefined,403);
+await api(admin.token,'GET','archive?memberId=' + aliceAccount.id,undefined,403);
+await api(alice,'POST','reports',{userId:bobAccount.id,day:'2022-01-01',metrics:[]},403);
+await api('invalid-session','GET','archive',undefined,401);
+await api(alice,'DELETE','auth/token?accountId=' + bobAccount.id,undefined,403);
+await api(alice,'POST','auth/password',{memberId:bobAccount.id},403);
 await api(alice,'GET','admin/accounts',undefined,403);
 await api(bob,'POST','admin/review',{id:aliceAccount.id,status:'rejected'},403);
 await api('', 'GET', 'archive', undefined, 401);
@@ -97,22 +104,26 @@ assert.equal((await get(alice)).comparison[0].delta,'+1');
 let calls=0;
 let allDisagree=false;
 let trendRequests = 0;
+let finishTrend;
+let multiExpected = null;
 const fitKeyword = '称量原值' + testId;
 let suggestionCalls = 0;
 let reorderedPasses = 0;
 let documentFixture;
 let documentCalls = 0;
-function samplePdf(padding = 0) {
+function samplePdf(padding = 0, secondPage = false) {
   let source = '%PDF-1.4\n';
   const offsets = [0];
-  for (const body of ['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Count 1 /Kids [3 0 R] >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>']) {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', secondPage ? '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>' : '<< /Type /Pages /Count 1 /Kids [3 0 R] >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>'];
+  if (secondPage) objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 123 456] >>');
+  for (const body of objects) {
     offsets.push(source.length);
     source += (offsets.length - 1) + ' 0 obj\n' + body + '\nendobj\n';
   }
   source += ' '.repeat(padding);
   const xrefOffset = source.length;
-  source += 'xref\n0 4\n0000000000 65535 f \n' + offsets.slice(1).map(offset => String(offset).padStart(10,'0') + ' 00000 n \n').join('');
-  return Buffer.from(source + 'trailer\n<< /Root 1 0 R /Size 4 >>\nstartxref\n' + xrefOffset + '\n%%EOF\n');
+  source += 'xref\n0 ' + offsets.length + '\n0000000000 65535 f \n' + offsets.slice(1).map(offset => String(offset).padStart(10,'0') + ' 00000 n \n').join('');
+  return Buffer.from(source + 'trailer\n<< /Root 1 0 R /Size ' + offsets.length + ' >>\nstartxref\n' + xrefOffset + '\n%%EOF\n');
 }
 async function verifyIntake(token) {
   const day = '2020-06-15';
@@ -186,6 +197,13 @@ async function verifyReportSources(owner, other, manager) {
   }
   await verifyFile(original, 'image/png', png);
   await verifyFile(thumbnail, 'image/jpeg', jpeg);
+  for (const stranger of [other, manager]) {
+    assert.equal((await fileApi(stranger, 'GET', original)).status, 404);
+    assert.equal((await fileApi(stranger, 'GET', thumbnail)).status, 404);
+    assert.equal((await fileApi(stranger, 'PUT', thumbnail, jpeg, 'image/jpeg')).status, 404);
+    assert.equal((await fileApi(stranger, 'DELETE', original)).status, 404);
+  }
+  await verifyFile(original, 'image/png', png);
   const maxBytes = 8 * 1024 * 1024;
   const largePdf = samplePdf(2 * maxBytes - samplePdf(maxBytes).length);
   assert.equal(largePdf.length, maxBytes);
@@ -200,6 +218,23 @@ async function verifyReportSources(owner, other, manager) {
   const document = await upload('来源.png', 'application/pdf', pdf);
   assert.equal(document.hasThumbnail, false);
   await verifyFile('?id=' + document.sourceId, 'application/pdf', pdf);
+  const pagePath = '?id=' + document.sourceId + '&page=1';
+  for (const attempt of [1,2]) {
+    const slice = await fileApi(owner, 'GET', pagePath);
+    assert.equal(slice.status,200);
+    assert.match(Buffer.from(await slice.arrayBuffer()).toString('latin1'), /^%PDF-/);
+  }
+  for (const stranger of [manager, other]) assert.equal((await fileApi(stranger,'GET',pagePath)).status,404);
+  assert.equal((await fileApi('', 'GET', pagePath)).status,401);
+  assert.equal((await fileApi(owner,'GET',pagePath.replace('page=1','page=2'))).status,422);
+  const book = await upload('两页.pdf','application/pdf',samplePdf(0,true));
+  const secondPage = await fileApi(owner,'GET','?id=' + book.sourceId + '&page=2');
+  assert.equal(secondPage.status,200);
+  const storedPage = Buffer.from(await secondPage.arrayBuffer()).toString('latin1');
+  assert.match(storedPage,/\/MediaBox\s*\[\s*0 0 123 456\s*\]/);
+  assert.doesNotMatch(storedPage,/0 0 100 100/);
+  await fileApi(owner,'DELETE','?id=' + book.sourceId);
+  assert.equal((await fileApi(owner,'GET','?id=' + book.sourceId + '&page=2')).status,404);
   const scopeName = '女项' + testId;
   const standard = {group: '隔离测试', name:scopeName, policy:'numeric', units:['kg'], sexScope:'female'};
   const catalog = await api(manager, 'POST', 'admin/standards', standard);
@@ -329,11 +364,28 @@ const relay=http.createServer(async(req,res)=>{
   }
   if (instruction === prompts.trend) {
     const facts = JSON.parse(request.messages[1].content);
-    assert.deepEqual(facts, {name:'体重', observations:[
+    if (facts.scope) {
+      const received = facts.reports.map(report => [report.day, report.metrics.map(item => item.name).sort()]);
+      const selected = facts.scope === "source" ? ["同源白细胞","目标计数"] : ["同源白细胞","手录指标","目标计数","第二页"];
+      const expected = [["2023-11-26",selected.sort()]];
+      assert.deepEqual(received, multiExpected || expected);
+      for (const report of facts.reports) {
+        assert.deepEqual(Object.keys(report).sort(), ["day","metrics"]);
+        for (const row of report.metrics) assert.deepEqual(Object.keys(row).sort(), ["name","reference","unit","value"]);
+      }
+      assert.equal(facts.observations.length, 2);
+    } else assert.deepEqual(facts, {name:'体重', observations:[
       {day:'2024-01-01',value:'60',unit:'kg',reference:'50~70'},
       {day:'2025-01-01',value:'61',unit:'kg',reference:'50~70'},
     ]});
     trendRequests++;
+    if (request.stream) {
+      res.writeHead(200, {"Content-Type":"text/event-stream"});
+      res.write('data: {"choices":[{"delta":{"reasoning_content":"private-progress-fixture"}}]}\n\n');
+      await new Promise(resolve => { finishTrend = resolve; });
+      res.end('data: {"choices":[{"delta":{"content":"合成分析"}}]}\n\ndata: [DONE]\n\n');
+      return;
+    }
   }
   const part = request.messages[1].content;
   let weight = '62';
@@ -380,6 +432,97 @@ try {
   assert.equal((await api(alice,'POST','trend',trend)).cached,false);
   assert.equal((await api(alice,'POST','trend',trend)).cached,true);
   assert.equal(trendRequests,1);
+  const contextToken = (await newMember("context")).session.token;
+  const upload = await fetch(base + "/api/report/source?name=blood.pdf", {method:"POST",
+    headers:{Authorization:"Bearer " + contextToken,"Content-Type":"application/pdf"},body:samplePdf()});
+  assert.equal(upload.status,200);
+  const {sourceId} = await upload.json();
+  const count = value => ({name:"目标计数", value, unit:"10^9/L", reference:"1.8—6.3"});
+  async function anotherSource(name) {
+    const response = await fetch(base + "/api/report/source?name=" + name, {method:"POST",
+      headers:{Authorization:"Bearer " + contextToken,"Content-Type":"application/pdf"},body:samplePdf()});
+    assert.equal(response.status,200);
+    return (await response.json()).sourceId;
+  }
+  const oldFile = await anotherSource("older.pdf"), secondPage = await anotherSource("page2.pdf");
+  await api(contextToken,"POST","reports",{day:"2019-01-08",metrics:[{...count("2.9"),sourceId:oldFile}]});
+  await api(contextToken,"POST","reports",{day:"2023-11-26",metrics:[{...count("1.3"),sourceId},
+    {...count("4"),name:"同源白细胞",sourceId},{...count("9"),name:"手录指标"},{...count("5"),name:"第二页",sourceId:secondPage}]});
+  await api(contextToken,"POST","reports",{day:"2024-01-01",metrics:[{...count("9"),name:"截止日期之后"}]});
+  const record = (await get(contextToken)).reports.find(r => r.day === "2023-11-26");
+  const scoped = {...selector,code:record.metrics.find(m => m.name === "目标计数").code,throughDay:record.day};
+  for (const scope of ["source","report"]) {
+    const request = {...scoped,scope,contextDay:record.day};
+    if (scope === "report") {
+      for (const cached of [false,true]) {
+        const stream = await fetch(base + "/api/trend", {method:"POST",
+          headers:{Authorization:"Bearer " + contextToken,"Content-Type":"application/json",Accept:"text/event-stream"},
+          body:JSON.stringify(request),signal:AbortSignal.timeout(15000)});
+        assert.match(stream.headers.get("content-type"),/text\/event-stream/);
+        const decoder = new TextDecoder();
+        let wire = "";
+        for await (const chunk of stream.body) {
+          wire += decoder.decode(chunk,{stream:true});
+          if (wire.includes('"phase":"output"')) finishTrend();
+        }
+        assert.equal(wire.includes('"phase":"output"'), !cached);
+        assert.equal(wire.includes("private-progress-fixture"), false);
+        assert.match(wire,/event: result/);
+        assert.ok(wire.includes('"cached":' + cached));
+        assert.match(wire,/合成分析/);
+      }
+    } else assert.equal((await api(contextToken,"POST","trend",request)).cached,false);
+    assert.equal((await api(contextToken,"POST","trend",request)).cached,true);
+  }
+  await api(contextToken,"POST","trend",{...scoped,scope:"source",contextDay:"2018-01-08"},400);
+  await api(contextToken,"POST","trend",{...scoped,scope:"report",contextDay:"2024-01-01"},400);
+  await api(contextToken,"POST","trend",{...scoped,scope:"report",contextDay:record.day,consent:false},400);
+  await api(contextToken,"POST","trend",{...scoped,scope:"all"},400);
+  await api(bob,"POST","trend",{...scoped,scope:"report",contextDay:record.day},400);
+  const history = () => api(contextToken,"GET","analysis/history");
+  const previousEntries = (await history()).entries;
+  assert.equal(previousEntries.length,2,"cache reads must not duplicate saved results");
+  multiExpected = [["2019-01-08",["目标计数"]],["2023-11-26",["目标计数","同源白细胞","第二页"].sort()]];
+  const abandoned = new AbortController();
+  const disconnected = await fetch(base + "/api/trend", {method:"POST",
+    headers:{Authorization:"Bearer " + contextToken,"Content-Type":"application/json",Accept:"text/event-stream"},
+    body:JSON.stringify({...scoped,scope:"source",sourceIds:[oldFile,secondPage,sourceId]}), signal:abandoned.signal});
+  const reader = disconnected.body.getReader();
+  let progress = "";
+  while (!progress.includes('"phase":"output"')) {
+    const packet = await reader.read();
+    assert.equal(packet.done,false);
+    progress += new TextDecoder().decode(packet.value);
+  }
+  abandoned.abort();
+  await reader.cancel().catch(() => {});
+  await new Promise(resolve => setTimeout(resolve,1500));
+  finishTrend();
+  let historyEntries;
+  for(let attempt=0; attempt<50; ++attempt) {
+    historyEntries = (await history()).entries;
+    if (historyEntries.length === 3) break;
+    await new Promise(resolve => setTimeout(resolve,100));
+  }
+  assert.equal(historyEntries.length,3,"closing the stream must still save the result");
+  assert.equal(historyEntries[0].contextDay,"2019-01-08、2023-11-26");
+  assert.ok(historyEntries[0].createdAt > 0);
+  assert.equal(historyEntries[0].title,"目标计数比对");
+  assert.ok(!Object.hasOwn(historyEntries[0],"summary"));
+  const savedId = historyEntries[0].id;
+  assert.equal((await api(contextToken,"GET","analysis/detail?id=" + savedId)).summary,"合成分析");
+  for (const stranger of [bob, (await signIn(adminCredentials)).token]) {
+    await api(stranger,"GET","analysis/detail?id=" + savedId,undefined,404);
+    assert.ok(!(await api(stranger,"GET","analysis/history")).entries.some(entry => entry.id === savedId));
+  }
+  await api("invalid-session","GET","analysis/detail?id=" + savedId,undefined,401);
+  await api("","GET","analysis/history",undefined,401);
+  assert.deepEqual((await api(contextToken,"GET","analysis/history?id=" + savedId)).entries,previousEntries);
+  assert.equal((await api(contextToken,"POST","trend",{...scoped,scope:"source",sourceIds:[sourceId,oldFile,secondPage]})).cached,true);
+  await api(contextToken,"POST","trend",{...scoped,scope:"source",sourceIds:[oldFile,99999999]},400);
+  multiExpected[1][1].push("手录指标"); multiExpected[1][1].sort();
+  await api(contextToken,"POST","trend",{...scoped,scope:"report",days:["2023-11-26","2019-01-08"]});
+  multiExpected = null;
   allDisagree=true;
   for(let i=0;i<3;i++){
     await api(alice,'POST','import/draft',{...selector,text:'模拟三次分歧'},422);

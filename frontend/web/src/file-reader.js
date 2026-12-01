@@ -71,7 +71,8 @@ export async function readFile(file,signal,progress) {
         await page.render({viewport,canvasContext:canvas.getContext('2d')}).promise;
         content=(await ocr(canvas)) || content;
       }
-      pages.push(content);page.cleanup();
+      if (content.trim()) pages.push("【PDF 第 " + i + " 页】\n" + content);
+      page.cleanup();
     }
     const content=pages.join('\n\n').trim();
     if(!content)throw Error('未读到文字，请重新选择文件');

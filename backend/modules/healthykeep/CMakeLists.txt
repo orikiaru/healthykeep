@@ -12,6 +12,7 @@ set(MODULE_SRCS
         src/metrics.cpp
         src/standards.cpp
         src/report_write.cpp
+        src/deepseek_files.cpp
         src/models.cpp
         src/recognition_stream.cpp
         src/provider_key.cpp
@@ -46,6 +47,11 @@ else()
 		target_link_libraries(healthykeep PUBLIC pthread)
 	endif()
 endif()
+
+find_path(CURL_INCLUDE_DIR curl/curl.h REQUIRED)
+find_library(HEALTHYKEEP_CURL_LIBRARY NAMES curl libcurl.so.4 REQUIRED)
+target_include_directories(healthykeep PRIVATE ${CURL_INCLUDE_DIR})
+target_link_libraries(healthykeep PRIVATE ${HEALTHYKEEP_CURL_LIBRARY})
 
 # 指标数值比较与访问码摘要使用 OpenSSL。
 if(TARGET oi_sdk_ssl)

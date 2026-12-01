@@ -125,6 +125,7 @@ def run(work, stack, binary):
     env.update(HEALTHYKEEP_KEY_MASTER_1=secrets.token_hex(32), HEALTHYKEEP_KEY_MASTER_2=secrets.token_hex(32),
                TEST_MYSQL_DEFAULTS=str(client), TEST_MYSQL_SOCKET=str(mysql_socket), HEALTHYKEEP_TLS_PROXY_TOKEN=secrets.token_hex(32),
                HEALTHYKEEP_PERSONAL_CA=str(cert), TEST_TLS_KEY=str(key), NODE_EXTRA_CA_CERTS=str(cert),
+               HEALTHYKEEP_PERSONAL_DEEPSEEK_FILES_URL=f"https://localhost:{personal_port}/files",
                HEALTHYKEEP_PERSONAL_DEEPSEEK_URL=f"https://localhost:{personal_port}/v1/chat/completions",
                TEST_PERSONAL_PORT=str(personal_port), HEALTHYKEEP_PERSONAL_GPT_URL=f"https://localhost:{personal_port}/v1/chat/completions")
     stack.enter_context(service("healthykeep", [binary, "--config", app_config], api_port, work, env))

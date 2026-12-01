@@ -289,6 +289,7 @@ OI::RpcData::ArchivedMetric IndicatorCatalog::ParseMetric(const OI::RpcData::Rep
 	stRow.sName = ReportText::Trim(stMetric.sName);
 	stRow.sValue = ReportText::Trim(stMetric.sValue);
 	stRow.sUnit = ReportText::Trim(stMetric.sUnit);
+	stRow.iSourcePage = stMetric.iSourcePage;
 	stRow.sReference = ReportText::Trim(stMetric.sReference);
 	for (const auto* pField : {&stRow.sName, &stRow.sValue, &stRow.sUnit, &stRow.sReference})
 	{

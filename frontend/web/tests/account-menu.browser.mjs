@@ -1,6 +1,6 @@
 import { createDecipheriv, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,8 @@ async function mockAccountApi(page, member, admin) {
   const responses = {
     "POST /api/auth/token": { token: "account-menu-fixture", admin },
     "GET /api/archive": { member, admin, reports: [], providers: ["DeepSeek"] },
+    "GET /api/import/pending": {sources:[]},
+    "GET /api/analysis/history": {entries:[],hasMore:false},
     "GET /api/standards": { standards: [] },
     "DELETE /api/auth/token": {},
   };
@@ -148,6 +150,247 @@ describe("工作台账号菜单", () => {
       await page.close();
     }
   });
+  it("个人 DeepSeek 可在原件和仅文字间切换，每次切换需重新同意", async () => {
+    const page = await browser.newPage();
+    try {
+      await mockAccountApi(page, "member", false);
+      await page.route("**/api/archive", route => route.fulfill({json: {
+        member: "member", reports: [], providers: ["DeepSeek"], documentProviders: ["DeepSeek"]
+      }}));
+      await page.goto(url);
+      await page.getByLabel("账号", {exact: true}).fill("member");
+      await page.getByLabel("密码", {exact: true}).fill("fixturepassword");
+      await page.getByRole("button", {name: "登录", exact: true}).click();
+      await page.getByRole("button", {name: "照片 / PDF 识别录入"}).click();
+      assert.equal(await page.getByLabel("识别方式").inputValue(), "file");
+      await page.getByLabel("同意将所选文件发送给模型").check();
+      await page.getByLabel("识别方式").selectOption("text");
+      const consent = page.getByLabel("同意仅将上方报告文字发送给模型");
+      assert.equal(await consent.isChecked(), false);
+      await consent.check();
+      await page.getByLabel("识别方式").selectOption("file");
+      assert.equal(await page.getByLabel("同意将所选文件发送给模型").isChecked(), false);
+      const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
+      let uploads = 0;
+      await page.route("**/api/report/source?*", route => {
+        assert.deepEqual(route.request().postDataBuffer(),pdf);
+        uploads++;
+        return route.fulfill({json:{sourceId:57}});
+      });
+      const recognized = page.waitForRequest(request => request.url().includes("/api/import/draft?"));
+      await page.route("**/api/import/draft?*", route => route.fulfill({json:{
+        day:"2023-11-26",sex:"unknown",metrics:[{name:"体重",value:"60",unit:"kg"}],attempts:2
+      }}));
+      await page.locator('input[type="file"]').setInputFiles({name:"fixture.pdf",mimeType:"application/pdf",buffer:pdf});
+      await page.getByLabel("同意将所选文件发送给模型").check();
+      await page.getByRole("button",{name:"开始识别"}).click();
+      const request = await recognized;
+      assert.equal(new URL(request.url()).searchParams.get("id"),"57");
+      assert.equal(request.postDataBuffer()?.length || 0,0);
+      assert.equal(uploads,1);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("从报告查看两页 PDF 并下载完整原件", async () => {
+    const page = await browser.newPage();
+    try {
+      let body = "%PDF-1.4\n";
+      const offsets = [];
+      const objects = ["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+        ...Array(2).fill("<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 72 72] >>")];
+      for (const object of objects) {
+        offsets.push(body.length);
+        body += offsets.length + " 0 obj\n" + object + "\nendobj\n";
+      }
+      const start = body.length;
+      body += "xref\n0 5\n0000000000 65535 f \n" + offsets.map(n => String(n).padStart(10,"0") + " 00000 n \n").join("") +
+        "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n" + start + "\n%%EOF\n";
+      const metric = {code:"weight",name:"体重",value:"60",unit:"kg",sourceId:43};
+      const source = {id:43,name:"血常规原件.pdf",mimeType:"application/pdf"};
+      const report = {id:1,day:"2023-11-26",metrics:[metric],sources:[source]};
+      await mockAccountApi(page, "member", false);
+      await page.route("**/api/archive", route => route.fulfill({json:{member:"member",reports:[report],providers:[]}}));
+      await page.route("**/api/report?*", route => route.fulfill({json:{day:report.day,rows:[{name:metric.name,current:metric,delta:null}]}}));
+      let interruptDownload = true;
+      await page.route("**/api/report/source?id=43",route => route.fulfill({contentType:"application/pdf",body}));
+      await page.route("**/api/report/source?id=43&page=*", route => {
+        if (interruptDownload) {
+          interruptDownload = false;
+          return route.abort("connectionreset");
+        }
+        assert.match(route.request().headers().authorization, /^Bearer /);
+        return route.fulfill({contentType:"application/pdf",body});
+      });
+      await page.goto(url);
+      await page.getByLabel("账号", {exact:true}).fill("member");
+      await page.getByLabel("密码", {exact:true}).fill("fixturepassword");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      await page.getByRole("button",{name:"查看本次原件"}).click();
+      await page.getByRole("button",{name:"重试"}).click();
+      await page.getByLabel("PDF 第 1 页",{exact:true}).waitFor();
+      await page.getByRole("button",{name:"下一页"}).click();
+      await page.getByLabel("PDF 第 2 页",{exact:true}).waitFor();
+      const pending = page.waitForEvent("download");
+      await page.getByRole("button",{name:"下载完整原件"}).click();
+      const download = await pending;
+      assert.equal(download.suggestedFilename(),source.name);
+      assert.deepEqual(await readFile(await download.path()),Buffer.from(body));
+      await page.getByRole("button",{name:"关闭",exact:true}).click();
+      await page.getByText(/本次报告的导入原件/).click();
+      await page.getByRole("button",{name:/血常规原件.pdf · 查看与下载/}).click();
+      await page.getByText("第 1 / 2 页").waitFor();
+      await page.getByRole("button",{name:"关闭",exact:true}).click();
+      metric.sourcePage = 2;
+      let originalRequests = 0;
+      await page.route("**/api/report/source?id=43", route => {
+        originalRequests++;
+        return route.fulfill({contentType:"application/pdf",body});
+      });
+      await page.route("**/api/report/source?id=43&page=2", route => route.fulfill({contentType:"application/pdf",body}));
+      await page.reload();
+      if (await page.getByLabel("密码",{exact:true}).isVisible()) {
+        await page.getByLabel("账号",{exact:true}).fill("member");
+        await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+        await page.getByRole("button",{name:"登录",exact:true}).click();
+      }
+      await page.getByRole("button",{name:"查看本次第 2 页"}).click();
+      await page.getByLabel("PDF 第 2 页",{exact:true}).waitFor();
+      assert.equal(originalRequests,0);
+      const full = page.waitForEvent("download");
+      await page.getByRole("button",{name:"下载完整原件"}).click();
+      assert.deepEqual(await readFile(await (await full).path()),Buffer.from(body));
+      assert.equal(originalRequests,1);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("登录提醒待确认 PDF，核对后保存到档案", async () => {
+    const page = await browser.newPage();
+    try {
+      await mockAccountApi(page,"member",false);
+      const source = {id:43,name:"待确认血常规.pdf",mimeType:"application/pdf"};
+      const draft = {day:"2023-11-26",sex:"unknown",metrics:[{name:"白细胞",value:"5",unit:"10^9/L",reference:""}]};
+      let submission;
+      await page.route("**/api/import/pending",route => route.fulfill({json:{sources:submission ? [] : [source]}}));
+      await page.route("**/api/import/pending?id=43",route => route.fulfill({json:draft}));
+      await page.route("**/api/reports",route => {
+        submission = route.request().postDataJSON();
+        return route.fulfill({json:{saved:true,added:1,updated:0,ignored:0}});
+      });
+      await page.goto(url);
+      await page.getByLabel("账号",{exact:true}).fill("member");
+      await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      await page.getByRole("button",{name:"核对表单"}).click();
+      assert.equal(await page.getByLabel("指标来源").inputValue(),"43");
+      assert.equal(await page.getByLabel("体检日期").inputValue(),"2023-11-26");
+      await page.getByRole("button",{name:"保存报告"}).click();
+      await page.getByRole("heading",{name:"健康体检报告"}).waitFor();
+      assert.deepEqual(submission.confirmDraftIds,[43]);
+      assert.equal(submission.metrics[0].sourceId,43);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("登录预载个人分析列表，按需加载详情", async () => {
+    const page = await browser.newPage();
+    try {
+      let lists = 0, details = 0;
+      await mockAccountApi(page,"member",false);
+      await page.route("**/api/analysis/history", route => {
+        ++lists;
+        return route.fulfill({json:{entries:[{id:41,title:"中性粒细胞绝对值比对",provider:"DeepSeek",scope:"source",
+          throughDay:"2023-11-26",contextDay:"2019-01-08、2023-11-26",createdAt:1700000000}],hasMore:false}});
+      });
+      await page.route("**/api/analysis/detail?id=41", route => {
+        ++details;
+        return route.fulfill({json:{summary:"测试用历史分析正文"}});
+      });
+      await page.goto(url);
+      await page.getByLabel("账号",{exact:true}).fill("member");
+      await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+      const loaded = page.waitForResponse(res => res.url().endsWith("/api/analysis/history"));
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      await loaded;
+      assert.equal(lists,1);
+      assert.equal(details,0);
+      await page.getByText("历史分析记录",{exact:true}).click();
+      await page.getByRole("button",{name:/年.*月.*日.*时.*分.*秒.*中性粒细胞绝对值比对/}).click();
+      await page.getByText("测试用历史分析正文").waitFor();
+      assert.equal(details,1);
+      await page.getByRole("button",{name:"返回记录列表"}).click();
+      assert.equal(await page.getByText("测试用历史分析正文").count(),0);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("趋势分析只提供三档，所选日期、预览和确认范围同步", async () => {
+    const page = await browser.newPage();
+    try {
+      const neut = {code:"raw/neut", name:"中性粒细胞绝对值", value:"1.3", unit:"10^9/L", reference:"1.8—6.3", sourceId:4};
+      const reports = [
+        {id:2,day:"2023-11-26",metrics:[neut,{...neut,code:"wbc",name:"同源白细胞"},{...neut,code:"extra",name:"手录项目",sourceId:0}]},
+        {id:1,day:"2019-01-08",metrics:[{...neut,value:"2.9",sourceId:7}]}
+      ];
+      await mockAccountApi(page, "member", false);
+      await page.route("**/api/archive", route => route.fulfill({json:{member:"member",reports,providers:["DeepSeek"]}}));
+      await page.route("**/api/report?*", route => route.fulfill({json:{day:reports[0].day,rows:[{name:neut.name,current:neut,delta:null}]}}));
+      await page.addInitScript(() => {
+        const fetchOriginal = window.fetch;
+        window.fetch = (path, options) => {
+          if (path !== "/api/trend") return fetchOriginal(path,options);
+          window.trendPayload = JSON.parse(options.body);
+          const stream = new ReadableStream({start(controller) {
+            window.trendEvent = (event, data) => controller.enqueue(new TextEncoder().encode(
+              "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n"));
+            window.trendEvent("progress",{round:0,phase:"waiting"});
+          }});
+          return Promise.resolve(new Response(stream,{headers:{"Content-Type":"text/event-stream"}}));
+        };
+      });
+      await page.goto(url);
+      await page.getByLabel("账号", {exact:true}).fill("member");
+      await page.getByLabel("密码", {exact:true}).fill("fixturepassword");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      await page.getByRole("button",{name:"中性粒细胞绝对值的历史趋势"}).click();
+      const scope = page.getByLabel("分析范围");
+      const consent = page.getByRole("checkbox", {name:/同意将当前指标历史/});
+      assert.equal(await scope.locator("option").count(),3);
+      assert.equal(await scope.inputValue(),"metric");
+      await consent.check();
+      await scope.selectOption("source");
+      assert.equal(await consent.isChecked(),false);
+      await page.getByText("查看附加发送的指标（2 项）").click();
+      await page.getByText(/同源白细胞 ·/).waitFor();
+      assert.equal(await page.getByText(/手录项目 ·/).count(),0);
+      await consent.check();
+      await page.getByRole("checkbox",{name:/2019-01-08/}).check();
+      await page.getByText("查看附加发送的指标（3 项）").waitFor();
+      assert.equal(await consent.isChecked(),false);
+      await scope.selectOption("report");
+      await page.getByRole("checkbox",{name:/2019-01-08/}).check();
+      await page.getByText(/手录项目 ·/).waitFor();
+      await consent.check();
+      await page.getByRole("button",{name:"分析趋势并给出建议"}).click();
+      const progress = page.getByRole("progressbar", {name:"趋势分析进度"});
+      await progress.waitFor();
+      await page.getByText("等待模型输出",{exact:true}).waitFor();
+      await page.evaluate(() => window.trendEvent("progress",{round:0,phase:"output",chunks:9}));
+      await page.getByText(/已收到 9 个输出片段/).waitFor();
+      await page.evaluate(() => window.trendEvent("result",{summary:"合成结果",cached:false}));
+      await page.getByText("合成结果").waitFor();
+      assert.equal(await progress.count(),0);
+      assert.deepEqual(await page.evaluate(() => window.trendPayload),{scope:"report",days:[reports[0].day,reports[1].day],code:neut.code,throughDay:reports[0].day,provider:"DeepSeek",consent:true});
+    } finally {
+      await page.close();
+    }
+  });
+
   it("仅有文字模型时可核对并发送报告文字", async () => {
     const page = await browser.newPage();
     try {
@@ -230,6 +473,17 @@ describe("工作台账号菜单", () => {
         try {
           const calls = await mockAccountApi(page, member, admin);
           await page.goto(url);
+          const preferences = page.locator("details.login-memory");
+          const toggle = preferences.locator("summary");
+          assert.equal(await preferences.getAttribute("open"), null);
+          assert.match(await toggle.innerText(), /只记账号/);
+          await toggle.click();
+          for (const name of ["记住账号和密码","不保存","只记账号"]) {
+            await preferences.getByRole("radio", {name,exact:true}).check();
+            assert.ok((await toggle.innerText()).includes(name));
+          }
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+          await toggle.click();
           await page.getByLabel("账号", { exact: true }).fill(member);
           await page.getByLabel("密码", { exact: true }).fill("fixturepassword");
           await page.getByRole("button", { name: "登录", exact: true }).click();

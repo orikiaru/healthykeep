@@ -64,3 +64,33 @@ rpcdata ProviderKeyRow db(provider_keys) {
     2 [db sealed] [dbtype VARBINARY 4096] string sSealed;
     3 [db key_version] uint32_t iKeyVersion;
 }
+
+rpcdata AnalysisEntry json db(analysis_history) {
+    0 [json id] [db id] [dbkey, autoincrement] uint64_t iId;
+    1 [nojson] [db member] uint64_t iMember;
+    2 [nojson] [db fingerprint] [dbtype VARBINARY 64] string sFingerprint;
+    3 [json title] [db title] [dbtype VARCHAR 120] string sTitle;
+    4 [json provider] [db provider] [dbtype VARCHAR 32] string sProvider;
+    5 [json scope] [db scope] [dbtype VARCHAR 16] string sScope;
+    6 [json throughDay] [db through_day] [dbtype VARCHAR 10] string sThroughDay;
+    7 [json contextDay] [db context_day] [dbtype TEXT] string sContextDay;
+    8 [json createdAt] [db created_at] uint64_t iCreatedAt;
+    uniqueindex uq_analysis_fingerprint(iMember,sFingerprint);
+    index idx_analysis_member_id(iMember,iId);
+}
+
+rpcdata PendingImportRow db(pending_imports) {
+    0 [db source_id] [dbkey] uint64_t iSourceId;
+    1 [db member] uint64_t iMember;
+    2 [db draft] [dbtype MEDIUMTEXT] string sDraft;
+    3 [db created_at] uint64_t iCreatedAt;
+    index idx_pending_member(iMember,iSourceId);
+}
+
+rpcdata SourcePageRow db(source_pages) {
+    0 [db source_id] [dbkey] uint64_t iSourceId;
+    1 [db page_number] [dbkey] uint32_t iPageNumber;
+    2 [db member] uint64_t iMember;
+    3 [db document] [dbtype MEDIUMBLOB] Bytes stDocument;
+    index idx_source_page_member(iMember,iSourceId);
+}

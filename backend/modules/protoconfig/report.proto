@@ -3,6 +3,7 @@ rpcdata ReportMetric json {
     1 [json value] string sValue;
     2 [json unit] string sUnit;
     3 [json reference] string sReference;
+    4 [json sourcePage] uint32_t iSourcePage;
 }
 rpcdata ReportDraft json {
     0 [json day] string sDay;
@@ -15,6 +16,7 @@ rpcdata ReportWriteMetric json {
     2 [json unit] string sUnit;
     3 [json reference] string sReference;
     4 [json sourceId] uint64_t iSourceId;
+    5 [json sourcePage] uint32_t iSourcePage;
 }
 rpcdata ReportWrite json {
     0 [json day] string sDay;
@@ -23,6 +25,7 @@ rpcdata ReportWrite json {
     3 [json sex] string sSex;
     4 [json removeSourceIds] vector<uint64_t> vRemoveSourceIds;
     5 [json visibilityVersion] string sVisibilityVersion;
+    6 [json confirmDraftIds] vector<uint64_t> vConfirmDraftIds;
 }
 rpcdata ModelSelection json {
     0 [json provider] string sProvider;
@@ -71,6 +74,7 @@ rpcdata ArchivedMetric json db(report_metrics) {
     7 [json sexRestricted] [nodb] bool bSexRestricted;
     8 [nojson] [db report_id] [dbkey] uint64_t iReportId;
     9 [nojson] [db pos] [dbkey] uint32_t iPos;
+    10 [json sourcePage] [db source_page] uint32_t iSourcePage;
     index idx_metric_source(iSourceId);
 }
 rpcdata ReportSource json {
@@ -185,6 +189,10 @@ rpcdata MetricTrendRequest json {
     1 [json throughDay] string sThroughDay;
     2 [json provider] string sProvider;
     3 [json consent] bool bConsent;
+    4 [json scope] string sScope;
+    5 [json contextDay] string sContextDay;
+    6 [json days] vector<string> vDays;
+    7 [json sourceIds] vector<uint64_t> vSourceIds;
 }
 rpcdata MetricTrendObservation json {
     0 [json day] string sDay;
@@ -256,4 +264,13 @@ rpcdata ProviderKeyStatus json {
     1 [json configured] bool bConfigured;
     2 [json uploadKey] string sUploadKey;
     3 [json version] uint32_t iVersion;
+}
+
+rpcdata AnalysisList json {
+    0 [json entries] vector<AnalysisEntry> vEntries;
+    1 [json hasMore] bool bHasMore;
+}
+
+rpcdata PendingImportList json {
+    0 [json sources] vector<ReportSource> vSources;
 }

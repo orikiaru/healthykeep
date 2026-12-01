@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch, onBeforeUnmount } from "vue";
+import RecognitionProgress from "./RecognitionProgress.vue";
 import { referenceLines, resolveReferences } from "./trend-references.mjs";
 
 const props = defineProps({
@@ -8,6 +9,14 @@ const props = defineProps({
 });
 const dialog = ref(null), chosenModel = ref(""), consent = ref(false);
 const analysis = ref(""), error = ref(""), waiting = ref(false);
+const progress = ref(null);
+const scope = ref("metric"), chosenDays = ref([]), chosenFiles = ref([]);
+const emit = defineEmits(["analyzed"]);
+const scopeLabels = {
+  metric: "仅当前指标的历次结果",
+  source: "加上所选导入文件的全部指标",
+  report: "加上所选日期整份报告的全部指标",
+};
 let pending;
 const code = computed(() => (props.row.current || props.row.previous)?.code);
 const selectedSex = computed(() => props.reports.find(report => report.day === props.day)?.sex || "unknown");
@@ -22,6 +31,26 @@ const history = computed(() => props.reports
   }))
   .sort((first, second) => first.time - second.time));
 const observations = computed(() => history.value.filter(point => point.metric?.value?.trim()));
+const eligibleReports = computed(() => props.reports.filter(r => r.day <= props.day)
+  .map(r => ({ ...r, metrics: r.metrics.filter(m => m.value?.trim() && (!m.sexRestricted || (r.sex || "unknown") === selectedSex.value)) }))
+  .filter(r => r.metrics.length).sort((a,b) => a.day.localeCompare(b.day)));
+const fileOptions = computed(() => eligibleReports.value.flatMap(r => {
+  const ids = [...new Set(r.metrics.map(m => Number(m.sourceId)).filter(id => id > 0))];
+  return ids.map(id => ({id, day:r.day, name:r.sources?.find(s => Number(s.id) === id)?.name ||
+    r.metrics.find(m => Number(m.sourceId) === id).name + "等指标的导入文件"}));
+}));
+const previewReports = computed(() => {
+  if (scope.value === "metric") return [];
+  if (scope.value === "report") return eligibleReports.value.filter(r => chosenDays.value.includes(r.day));
+  return eligibleReports.value.map(r => ({day:r.day, metrics:r.metrics.filter(m => chosenFiles.value.includes(Number(m.sourceId)))}))
+    .filter(r => r.metrics.length);
+});
+function changeScope() {
+  resetAnalysis();
+  const last = observations.value.at(-1);
+  chosenDays.value = last ? [last.day] : [];
+  chosenFiles.value = last?.metric.sourceId ? [Number(last.metric.sourceId)] : [];
+}
 const panels = computed(() => {
   const groups = new Map();
   const rows = history.value;
@@ -89,6 +118,8 @@ function resetAnalysis() {
 }
 function open() {
   resetAnalysis();
+  scope.value = "metric";
+  changeScope();
   chosenModel.value = props.providers[0] || "";
   dialog.value?.showModal();
 }
@@ -100,15 +131,21 @@ onBeforeUnmount(resetAnalysis);
 async function analyze() {
   if (!consent.value || waiting.value || observations.value.length < 2) return;
   const request = (pending = new AbortController());
+  progress.value = null;
   waiting.value = true;
   error.value = analysis.value = "";
   try {
     const result = await props.api("/api/trend", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: code.value, throughDay: props.day, provider: chosenModel.value, consent: true }),
+      method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify({ code: code.value, throughDay: props.day, provider: chosenModel.value, consent: true, scope: scope.value, ...(scope.value === "report" ? {days: chosenDays.value} : scope.value === "source" ? {sourceIds: chosenFiles.value} : {}) }),
       signal: request.signal,
+    }, state => {
+      if (!request.signal.aborted) progress.value = {...state, received: performance.now()};
     });
-    if (!request.signal.aborted) analysis.value = result.summary;
+    if (!request.signal.aborted) {
+      analysis.value = result.summary;
+      emit("analyzed");
+    }
   } catch (failure) {
     if (!request.signal.aborted) error.value = failure.message;
   } finally {
@@ -171,10 +208,32 @@ async function analyze() {
           <label>分析模型 <select v-model="chosenModel" :disabled="waiting" @change="resetAnalysis">
             <option v-for="provider in providers" :key="provider" :value="provider">{{ providerLabel(provider) }}</option>
           </select></label>
+          <label>分析范围 <select v-model="scope" :disabled="waiting" @change="changeScope">
+            <option v-for="(label, key) in scopeLabels" :key="key" :value="key"
+              :disabled="key === 'source' && !fileOptions.length">{{ label }}</option>
+          </select></label>
+          <fieldset v-if="scope !== 'metric'" class="trend-selection" :disabled="waiting">
+            <legend>{{ scope === "source" ? "选择导入文件（可多选）" : "选择报告日期（可多选）" }}</legend>
+            <template v-if="scope === 'source'">
+              <label v-for="file in fileOptions" :key="file.id"><input v-model="chosenFiles" type="checkbox"
+                :value="file.id" @change="resetAnalysis" /> {{ file.day }} · {{ file.name }}</label>
+            </template>
+            <template v-else>
+              <label v-for="r in eligibleReports" :key="r.day"><input v-model="chosenDays" type="checkbox"
+                :value="r.day" @change="resetAnalysis" /> {{ r.day }} · {{ r.metrics.length }} 项</label>
+            </template>
+          </fieldset>
+          <details v-if="previewReports.length"><summary>查看附加发送的指标（{{ previewReports.reduce((n, r) => n + r.metrics.length, 0) }} 项）</summary>
+            <div v-for="report in previewReports" :key="report.day"><strong>{{ report.day }}</strong>
+              <ul><li v-for="metric in report.metrics" :key="metric.code">{{ metric.name }} · {{ metric.value }} {{ metric.unit }} · 参考范围 {{ metric.reference || '未填写' }}</li></ul>
+            </div>
+          </details>
           <label class="trend-consent"><input v-model="consent" type="checkbox" :disabled="waiting" />
-            同意将此项指标的日期、原值、单位和参考范围发送给所选模型</label>
-          <button type="button" :disabled="!chosenModel || !consent || waiting" @click="analyze">
+            同意将当前指标历史{{ scope === "metric" ? "" : "和上述范围内的检验指标" }}发送给所选模型（日期、项目名、原值、单位和参考范围）</label>
+          <button type="button" :disabled="!chosenModel || !consent || waiting || (scope !== 'metric' && !previewReports.length)" @click="analyze">
             {{ waiting ? '分析中…' : '分析趋势并给出建议' }}</button>
+          <RecognitionProgress v-if="waiting" trend :state="progress" />
+          <p v-if="waiting">可以返回档案，分析完成后会保存到历史分析记录。</p>
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="analysis" class="trend-answer" aria-live="polite">{{ analysis }}</p>
         </template>
@@ -204,4 +263,5 @@ svg .ref-diastolic .ref-stroke,.ref-stroke.ref-diastolic{stroke-dasharray:2 3}.r
 .trend-ai label{display:block;margin:.65rem 0}.trend-ai label input{display:inline;width:auto;margin:0}.trend-answer{white-space:pre-wrap;line-height:1.65}
 @media(max-width:560px){.trend-trigger{flex-wrap:wrap}.trend-trigger svg{width:2.5rem}}
 @media print{.trend-trigger span,.trend-dialog{display:none}.trend-trigger{pointer-events:none}}
+.trend-selection { margin: .75rem 0; border: 1px solid #d2e0d9; border-radius: 5px; padding: .3rem .75rem; max-height: 13rem; overflow: auto; }
 </style>
