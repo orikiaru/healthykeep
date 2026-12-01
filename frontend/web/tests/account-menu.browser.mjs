@@ -333,6 +333,35 @@ describe("工作台账号菜单", () => {
     } finally { await page.close(); }
   });
 
+  it("切换日期等待对比时立即显示所选报告原值，失败后可重试", async () => {
+    const page = await browser.newPage();
+    let release;
+    const gate = new Promise(resolve => {release = resolve;});
+    try {
+      await mockAccountApi(page,"member",false);
+      const reports = [{id:2,day:"2023-11-26",metrics:[]},{id:1,day:"2019-01-08",metrics:[{name:"历史原值",value:"12",unit:"kg"}]}];
+      await page.route("**/api/archive",route => route.fulfill({json:{member:"member",reports,providers:[]}}));
+      let requests = 0;
+      await page.route("**/api/report?id=1",async route => {
+        if (++requests === 1) { await gate; return route.abort("failed"); }
+        return route.fulfill({json:{day:"2019-01-08",rows:[]}});
+      });
+      await page.goto(url);
+      await page.getByLabel("账号",{exact:true}).fill("member");
+      await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      await page.getByLabel("体检日期").selectOption("1");
+      const raw = page.getByRole("table",{name:"本次报告原值"});
+      await raw.getByText("12 kg").waitFor();
+      release();
+      await page.getByText(/报告详情刷新失败/).waitFor();
+      await raw.getByText("12 kg").waitFor();
+      await page.getByRole("button",{name:"重试",exact:true}).click();
+      await raw.waitFor({state:"hidden"});
+      assert.equal(requests,2);
+    } finally { release(); await page.close(); }
+  });
+
   it("登录预载个人分析列表，按需加载详情", async () => {
     const page = await browser.newPage();
     try {

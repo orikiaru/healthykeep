@@ -277,21 +277,31 @@ async function api(path, options = {}, responseType = "json") {
   const body = await res.text();
   return body ? JSON.parse(body) : {};
 }
+const reportCache = new Map();
+const detailError = ref("");
+let reportRequest;
+watch(reports, () => { reportCache.clear(); }, {flush:"sync"});
 async function show() {
   const v = ++generation;
-  report.value = null;
-  status.value = "";
-  if (!selected.value) return;
+  const id = selected.value;
+  reportRequest?.abort();
+  report.value = reportCache.get(id) || null;
+  detailError.value = status.value = "";
+  if (!id) return;
+  const request = reportRequest = new AbortController();
   try {
-    const result = await api(
-      "/api/report?id=" + encodeURIComponent(selected.value),
-    );
-    if (v === generation) report.value = result;
+    const result = await readRecord(api,"/api/report?id=" + encodeURIComponent(id),request.signal);
+    if (v === generation) {
+      reportCache.set(id,result);
+      report.value = result;
+    }
   } catch (e) {
-    if (v === generation) status.value = e.message;
+    if (v === generation && !request.signal.aborted) detailError.value = e.message;
   }
 }
 function clearSession() {
+  reportRequest?.abort();
+  detailError.value = "";
   ++generation;
   archiveNeedsRefresh = false;
   cancel();
@@ -688,6 +698,7 @@ async function save() {
       const savedReport = archive.reports.find(r => r.day === savedDay);
       selected.value = String(savedReport?.id || archive.reports[0]?.id || "");
       clearEditor();
+      detailError.value = "";
       report.value = null;
       view.value = "workspace";
       const version = ++generation;
@@ -695,8 +706,11 @@ async function save() {
       if (selected.value) {
         const response = await (detail && String(knownId) === selected.value ? detail : readDetail(selected.value));
         if (version === generation && access.value === token && view.value === "workspace") {
-          if (response.error) status.value = savedMessage + " 报告详情加载失败：" + response.error.message;
-          else report.value = response.value;
+          if (response.error) detailError.value = response.error.message;
+          else {
+            reportCache.set(selected.value,response.value);
+            report.value = response.value;
+          }
         }
       }
     } finally { refresh.abort(); }
@@ -1117,9 +1131,9 @@ function printReport() {
           <h1>健康体检报告</h1>
           <div id="metadata">
             {{ member }}
-            <template v-if="report"
-              >｜ {{ report.day }} ｜ 体检人性别：{{ sexLabels[selectedSex] }}
-              <template v-if="report.previousDay"
+            <template v-if="selectedReport"
+              >｜ {{ selectedReport.day }} ｜ 体检人性别：{{ sexLabels[selectedSex] }}
+              <template v-if="report?.previousDay"
                 >｜ 对照日期 {{ report.previousDay }}</template
               ></template
             >
@@ -1131,6 +1145,16 @@ function printReport() {
             @click="viewingSource = source">{{ source.name }} · 查看与下载</button>
         </details>
         <div v-if="!selected">还没有体检记录。</div>
+        <p v-if="selected && detailError" role="alert">报告详情刷新失败：{{ detailError }} <button type="button" class="quiet" @click="show">重试</button></p>
+        <template v-if="selectedReport && !report">
+          <p v-if="!detailError" role="status">正在读取对比结果…</p>
+          <table v-if="selectedReport.metrics?.length" aria-label="本次报告原值">
+            <thead><tr><th>项目</th><th>本次结果</th><th>参考值</th></tr></thead>
+            <tbody><tr v-for="(metric,i) in selectedReport.metrics" :key="i">
+              <td>{{ metric.name }}</td><td>{{ val(metric) }}</td><td>{{ metric.reference || "—" }}</td>
+            </tr></tbody>
+          </table>
+        </template>
         <template v-for="[name, rows] in groups" :key="name"
           ><h2>【{{ name }}】</h2>
           <table>
