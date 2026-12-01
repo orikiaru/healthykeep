@@ -10,7 +10,7 @@ openidea 是只读依赖。业务模块的设计、生成和接入遵循上游 A
 
 HealthyKeep 服务只部署在 Linux，业务协程固定在单线程事件循环上调度。可让出执行权的任务都按单线程设计，包括耗时较长的任务。同步 MySQL 调用等会阻塞事件循环的步骤交给框架已有的分类阻塞池。
 
-服务端回归只在 Linux 上构建 `healthykeep` 并验证受影响的业务接口。档案服务的 HTTP 和 MySQL 回归入口是 `backend/tests/mysql-flow.mjs`。
+服务端回归只在 Linux 上构建 `healthykeep` 并验证受影响的业务接口。按[业务回归手册](docs/testing.md)运行 `backend/tests/run-linux-flow.py`，它用独立的 MySQL 和 Redis 实例在直连和 nginx 两个入口执行 `backend/tests/mysql-flow.mjs`。
 
 ## 应用代码约定
 

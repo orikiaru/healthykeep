@@ -1,6 +1,6 @@
 # HealthyKeep · 家庭体检档案
 
-HealthyKeep 提供家庭成员的体检档案。Web 和微信小程序是独立客户端，业务后端使用 C++、openidea 和 MySQL 8。服务只在 Linux 部署和回归。业务回归通过 HTTP 验证真实 MySQL 的档案读写与成员隔离，模型转发使用模拟服务。验证记录见 [交接记录](todo.md)。
+HealthyKeep 提供家庭成员的体检档案。Web 和微信小程序是独立客户端，业务后端使用 C++、openidea 和 MySQL 8。服务只在 Linux 部署和回归。运行接口回归、浏览器测试和发布后只读检查，请参阅[业务回归手册](docs/testing.md)。既往验证记录见[交接记录](todo.md)。
 
 ## 构建与数据库初始化
 
