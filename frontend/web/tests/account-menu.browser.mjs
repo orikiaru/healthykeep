@@ -447,9 +447,16 @@ describe("工作台账号菜单", () => {
       await page.getByRole("checkbox",{name:/2019-01-08/}).check();
       await page.getByText(/手录项目 ·/).waitFor();
       await consent.check();
-      await page.getByRole("button",{name:"分析趋势并给出建议"}).click();
+      const submit = page.getByRole("button",{name:"分析趋势并给出建议"});
+      await submit.evaluate(button => button.scrollIntoView({block:"end"}));
+      await submit.click();
       const progress = page.getByRole("progressbar", {name:"趋势分析进度"});
       await progress.waitFor();
+      assert.ok(await progress.evaluate(bar => {
+        const bounds = bar.getBoundingClientRect();
+        const dialog = bar.closest("dialog").getBoundingClientRect();
+        return bounds.top >= dialog.top && bounds.bottom <= dialog.bottom;
+      }), "提交后进度条应在弹窗可见区域内");
       await page.getByText("等待模型输出",{exact:true}).waitFor();
       await page.evaluate(() => window.trendEvent("progress",{round:0,phase:"output",chunks:9}));
       await page.getByText(/已收到 9 个输出片段/).waitFor();

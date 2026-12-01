@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 
 const props = defineProps({state: Object, trend: Boolean});
+const panel = ref(null);
 const started = performance.now();
 const now = ref(started);
 const seconds = computed(() => Math.floor((now.value - started) / 1000));
@@ -18,6 +19,7 @@ const label = computed(() => {
 });
 let timer;
 onMounted(() => {
+  panel.value?.scrollIntoView({ block: "nearest", inline: "nearest" });
   timer = window.setInterval(() => {
     now.value = performance.now();
   }, 1000);
@@ -26,7 +28,7 @@ onBeforeUnmount(() => window.clearInterval(timer));
 </script>
 
 <template>
-  <div class="recognition-progress">
+  <div ref="panel" class="recognition-progress">
     <div class="caption">
       <strong role="status">{{ label }}</strong>
       <span role="timer">已等待 {{ seconds }} 秒</span>
