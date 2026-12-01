@@ -114,7 +114,7 @@ Json::Value ModelService::DecodeModelObject(std::string sText)
 	return stJson;
 }
 
-ModelService::DraftPass ModelService::ValidateDraft(std::string sText)
+ModelService::DraftPass ModelService::ValidateDraft(std::string sText, const DraftPass* pBaseline, const std::vector<std::string>& vConflicts)
 {
 	const auto stJson = DecodeModelObject(std::move(sText));
 	OI::RpcData::ReportDraft stDraft;
@@ -128,6 +128,29 @@ ModelService::DraftPass ModelService::ValidateDraft(std::string sText)
 	DraftPass stPass;
 	stPass.sDay = stDraft.sDay;
 	stPass.sSex = stDraft.sSex;
+	if (pBaseline)
+	{
+		const auto fnDisputed = [&vConflicts](const OI::RpcData::ReportMetric& stMetric)
+		{
+			return std::find(vConflicts.begin(), vConflicts.end(), stMetric.sName) != vConflicts.end();
+		};
+		std::erase_if(stDraft.vMetrics, [&fnDisputed](const auto& stMetric)
+		{
+			return !fnDisputed(stMetric);
+		});
+		// Rebuild the full row context before assigning codes to duplicate names and aliases.
+		for (const auto& [sCode, stMetric] : pBaseline->mRows)
+		{
+			if (!fnDisputed(stMetric))
+			{
+				stDraft.vMetrics.push_back(stMetric);
+			}
+		}
+		if (stDraft.vMetrics.empty())
+		{
+			return stPass;
+		}
+	}
 	for (const auto& stMetric : IndicatorCatalog::Instance().Parse(stDraft.vMetrics))
 	{
 		OI::RpcData::ReportMetric stValue;
@@ -203,10 +226,9 @@ OI::RpcData::ImportResult ModelService::Reconcile(const std::vector<DraftPass>& 
 			for (const auto& stPass : vPasses)
 			{
 				auto it = stPass.mRows.find(sKey);
-				if (it != stPass.mRows.end())
+				if (it != stPass.mRows.end() && std::find(vConflicts.begin(), vConflicts.end(), it->second.sName) == vConflicts.end())
 				{
 					vConflicts.push_back(it->second.sName);
-					break;
 				}
 			}
 		}
@@ -214,12 +236,12 @@ OI::RpcData::ImportResult ModelService::Reconcile(const std::vector<DraftPass>& 
 	return stResult;
 }
 
-OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const std::string& sModel, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType, const std::vector<std::string>& vConflicts)
+OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType, const std::vector<std::string>& vConflicts, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	auto& stManager = ArchiveMgr::Instance();
 	OI::RpcData::ChatCompletionRequest stBody;
-	stBody.sModel = sModel;
-	stBody.bStream = false;
+	stBody.sModel = stRoute.sModel;
+	stBody.bStream = pProgress != nullptr;
 	OI::RpcData::ChatMessage stSystem;
 	stSystem.sRole = "system";
 	stSystem.sContent = sInstruction;
@@ -245,14 +267,18 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 	OI::Http::Request stRequest;
 	stRequest.sMethod = "POST";
 	stRequest.sPath = "/v1/chat/completions";
+	Json::Value stPayload;
+	stBody.ToJson(stPayload);
+	if (bImporting && !stRoute.sApiKey.empty() && stRoute.sProvider == "DeepSeek")
+	{
+		stPayload["thinking"]["type"] = "disabled";
+	}
 	if (sMimeType.empty())
 	{
-		RequestError::Check(stRequest.SetJson(stBody) == OI_OK, 500, "模型请求编码失败");
+		RequestError::Check(stRequest.SetJson(stPayload) == OI_OK, 500, "模型请求编码失败");
 	}
 	else
 	{
-		Json::Value stPayload;
-		stBody.ToJson(stPayload);
 		Json::Value stContent(Json::arrayValue);
 		Json::Value stPart;
 		const std::string sDataUrl = "data:" + sMimeType + ";base64," + sSource;
@@ -283,28 +309,82 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 		stRequest.sContentType = "application/json";
 		stRequest.sBody = Json::writeString(stWriter, stPayload);
 	}
-	int iPort = std::stoi(ServiceSettings::Environment("HEALTHYKEEP_RELAY_PORT", "4000"));
-	OI::Http::Client stClient("127.0.0.1", iPort, 75000);
-	co_await stManager.ReserveModel(iMemberId, sDay, bImporting);
-	auto stResponse = co_await stClient.Send(stRequest);
+	std::shared_ptr<ModelStreamSink> pSink;
+	if (pProgress)
+	{
+		RequestError::Check(!pProgress->IsCancelled(), 499, "识别已取消");
+		pSink = std::make_shared<ModelStreamSink>(pProgress);
+		stRequest.pBodySink = pSink;
+		pProgress->Attach(pSink);
+	}
+	const int iTimeout = pProgress ? 300000 : 75000;
+	const bool bPlatform = stRoute.sApiKey.empty();
+	OI::Http::Response stResponse;
+	if (bPlatform)
+	{
+		int iPort = std::stoi(ServiceSettings::Environment("HEALTHYKEEP_RELAY_PORT", "4000"));
+		OI::Http::Client stClient("127.0.0.1", iPort, iTimeout);
+		co_await stManager.ReserveModel(iMemberId, sDay, bImporting);
+		stResponse = co_await stClient.Send(stRequest);
+	}
+	else
+	{
+		const bool bGpt = stRoute.sProvider == "GPT";
+		const auto sUrl = bGpt ? ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_GPT_URL", "https://api.openai.com/v1/chat/completions") : ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_URL", "https://api.deepseek.com/v1/chat/completions");
+		RequestError::Check(sUrl.starts_with("https://"), 503, "个人模型线路需要 HTTPS");
+		stRequest.vHeaders.emplace_back("Authorization", "Bearer " + stRoute.sApiKey);
+		OI::Http::ClientOptions stOptions;
+		stOptions.iTimeoutMilliseconds = iTimeout;
+		stOptions.sCaFile = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_CA");
+		stResponse = co_await OI::Http::Client::SendUrl(sUrl, stRequest, stOptions);
+		RequestError::Check(!pProgress || !pProgress->Idle(), 504, "连续 100 秒未收到模型输出");
+		RequestError::Check(stResponse.iCode != OI_ERR_TIMEOUT, 504, pProgress ? "本轮模型识别超过 5 分钟" : "个人模型响应超时");
+		RequestError::Check(stResponse.iCode == OI_OK, 502, "个人模型连接失败");
+		if (stResponse.iStatus != 200)
+		{
+			if (pSink)
+			{
+				stResponse.sBody = std::move(pSink->sRaw);
+			}
+			throw ModelResponseError(stResponse, stRoute.sApiKey);
+		}
+	}
 	std::string sAnswer;
 	if (stResponse.iCode == 0 && stResponse.iStatus == 200)
 	{
-		OI::RpcData::ChatCompletionResponse stPacket;
-		if (stResponse.GetJson(stPacket) == OI_OK && !stPacket.vChoices.empty())
+		if (pSink && pSink->Complete())
 		{
-			sAnswer = ReportText::Trim(stPacket.vChoices[0].stMessage.sContent);
+			sAnswer = ReportText::Trim(std::move(pSink->sAnswer));
+		}
+		else
+		{
+			if (pSink)
+			{
+				stResponse.sBody = std::move(pSink->sRaw);
+			}
+			OI::RpcData::ChatCompletionResponse stPacket;
+			if (stResponse.GetJson(stPacket) == OI_OK && !stPacket.vChoices.empty())
+			{
+				sAnswer = ReportText::Trim(stPacket.vChoices[0].stMessage.sContent);
+			}
+		}
+		if (!bPlatform && !sAnswer.empty())
+		{
+			sAnswer = ProviderKey::Redact(std::move(sAnswer), stRoute.sApiKey);
 		}
 	}
 	if (sAnswer.empty())
 	{
+		RequestError::Check(bPlatform, 502, "个人模型响应格式错误");
 		co_await stManager.RefundModel(iMemberId, sDay, bImporting);
+		RequestError::Check(!pProgress || !pProgress->Idle(), 504, "连续 100 秒未收到模型输出");
+		RequestError::Check(stResponse.iCode != OI_ERR_TIMEOUT || !pProgress, 504, "本轮模型识别超过 5 分钟");
 		throw RequestError(503, "模型转发服务不可用，请检查本机线路");
 	}
 	co_return sAnswer;
 }
 
-OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iMemberId, const std::string& sModel, const std::string& sSource, const std::string& sMimeType)
+OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sSource, const std::string& sMimeType, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	co_await IndicatorCatalog::Instance().Refresh();
 	const auto sPrompt = PromptText(m_stPrompts.vTranscription);
@@ -313,15 +393,24 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 	std::string sDay = ReportDate::Today();
 	for (int32_t iAttempt = 1; iAttempt <= 3; ++iAttempt)
 	{
+		if (pProgress)
+		{
+			pProgress->Round(iAttempt);
+		}
 		std::string sInstruction = sPrompt;
 		if (iAttempt == 3 && !vConflicts.empty())
 		{
 			sInstruction += "\n" + PromptText(m_stPrompts.vConflictReview);
 		}
-		auto sAnswer = co_await RequestModel(iMemberId, sDay, true, sModel, sInstruction, sSource, sMimeType, vConflicts);
+		auto sAnswer = co_await RequestModel(iMemberId, sDay, true, stRoute, sInstruction, sSource, sMimeType, vConflicts, pProgress);
+		if (pProgress)
+		{
+			pProgress->Compare();
+		}
 		try
 		{
-			vPasses.push_back(ValidateDraft(sAnswer));
+			const auto* pBaseline = vConflicts.empty() ? nullptr : &vPasses.front();
+			vPasses.push_back(ValidateDraft(sAnswer, pBaseline, vConflicts));
 		}
 		catch (const std::exception&)
 		{
@@ -352,7 +441,7 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 	throw RequestError(422, sReason + "。请核对原文后重试。");
 }
 
-OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::Summary(uint64_t iMemberId, const std::string& sProvider, const std::string& sModel)
+OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::Summary(uint64_t iMemberId, const std::string& sProvider, const ModelRoute& stRoute)
 {
 	auto& stManager = ArchiveMgr::Instance();
 	auto vHistory = co_await stManager.History(iMemberId);
@@ -383,13 +472,13 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::Summary(uint64_t 
 	OI::Http::Message stMessage;
 	RequestError::Check(stMessage.SetJson(stFacts) == OI_OK, 500, "摘要生成失败");
 	const auto sInstruction = PromptText(m_stPrompts.vSummary);
-	co_return co_await CachedAnalysis(iMemberId, sProvider, sModel, sInstruction, stMessage.sBody);
+	co_return co_await CachedAnalysis(iMemberId, sProvider, stRoute, sInstruction, stMessage.sBody);
 }
 
-OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(uint64_t iMemberId, const std::string& sProvider, const std::string& sModel, const std::string& sInstruction, const std::string& sFacts)
+OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(uint64_t iMemberId, const std::string& sProvider, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts)
 {
 	auto& stManager = ArchiveMgr::Instance();
-	std::string sKey = MemberCredential::Digest(sInstruction + "|" + sProvider + "|" + sModel + "|" + sFacts);
+	std::string sKey = MemberCredential::Digest(sInstruction + "|" + sProvider + "|" + stRoute.sModel + (stRoute.sApiKey.empty() ? "" : "|personal") + "|" + sFacts);
 	auto sCached = co_await stManager.LoadSummary(iMemberId, sKey);
 	OI::RpcData::SummaryResult stResult;
 	if (!sCached.empty())
@@ -400,12 +489,12 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(ui
 	}
 	ModelSlot stSlot(m_stModelInUse);
 	auto sDay = ReportDate::Today();
-	stResult.sSummary = co_await RequestModel(iMemberId, sDay, false, sModel, sInstruction, sFacts);
+	stResult.sSummary = co_await RequestModel(iMemberId, sDay, false, stRoute, sInstruction, sFacts);
 	co_await stManager.SaveSummary(iMemberId, sKey, stResult.sSummary);
 	co_return stResult;
 }
 
-OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberId, const OI::RpcData::MetricTrendRequest& stSelection, OI::RpcData::SummaryResult& stResult)
+OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberId, bool bTls, const OI::RpcData::MetricTrendRequest& stSelection, OI::RpcData::SummaryResult& stResult)
 {
 	const auto sInstruction = PromptText(m_stPrompts.vTrend);
 	try
@@ -442,8 +531,8 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberI
 		RequestError::Check(stFacts.vObservations.size() >= 2, 400, "同一指标至少需要两次记录");
 		OI::Http::Message stMessage;
 		RequestError::Check(stMessage.SetJson(stFacts) == OI_OK, 500, "趋势数据生成失败");
-		const auto sModel = ModelName(stSelection.sProvider);
-		stResult = co_await CachedAnalysis(iMemberId, stSelection.sProvider, sModel, sInstruction, stMessage.sBody);
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
+		stResult = co_await CachedAnalysis(iMemberId, stSelection.sProvider, stRoute, sInstruction, stMessage.sBody);
 		co_return ServiceStatus{};
 	}
 	catch (const std::exception& stError)
@@ -452,13 +541,13 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberI
 	}
 }
 
-OI::Coro::TaskResult<ServiceStatus> ModelService::SuggestStandard(uint64_t iActorId, const OI::RpcData::StandardSuggestionRequest& stInput, OI::RpcData::StandardSuggestion& stResult)
+OI::Coro::TaskResult<ServiceStatus> ModelService::SuggestStandard(uint64_t iActorId, bool bTls, const OI::RpcData::StandardSuggestionRequest& stInput, OI::RpcData::StandardSuggestion& stResult)
 {
 	const auto sPrompt = PromptText(m_stPrompts.vStandardMatching);
 	try
 	{
 		RequestError::Check(stInput.bConsent, 400, "请确认向所选模型发送关键词和标准目录");
-		const auto sModel = ModelName(stInput.sProvider);
+		const auto stRoute = co_await ProviderKey::Resolve(iActorId, stInput.sProvider, ModelName(stInput.sProvider), bTls);
 		const auto fnValidText = [](const std::string& sText)
 		{
 			return sText.size() <= 320 && std::none_of(sText.begin(), sText.end(), [](unsigned char iByte)
@@ -484,7 +573,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::SuggestStandard(uint64_t iActo
 		OI::Http::Message stMessage;
 		RequestError::Check(stMessage.SetJson(stFacts) == OI_OK, 503, "标准目录过大，无法发送给模型");
 		ModelSlot stSlot(m_stModelInUse);
-		auto sAnswer = co_await RequestModel(iActorId, ReportDate::Today(), false, sModel, sPrompt, stMessage.sBody);
+		auto sAnswer = co_await RequestModel(iActorId, ReportDate::Today(), false, stRoute, sPrompt, stMessage.sBody);
 		RequestError::Check(sAnswer.size() <= 8192, 422, "模型标签建议过长");
 		const auto stReply = DecodeModelObject(std::move(sAnswer));
 		RequestError::Check(stResult.FromJson(stReply), 422, "模型标签格式错误");
@@ -543,12 +632,12 @@ std::string ModelService::ModelName(const std::string& sProvider)
 	return sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_GPT_MODEL") : ServiceSettings::Environment("HEALTHYKEEP_DEEPSEEK_MODEL", "family-deepseek");
 }
 
-OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDraft(uint64_t iMemberId, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::ImportResult& stResult)
+OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDraft(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	try
 	{
 		RequestError::Check(stSelection.bConsent, 400, "请确认向所选模型发送报告");
-		const auto sModel = ModelName(stSelection.sProvider);
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
 		const auto sSource = ReportText::Trim(stSelection.sText);
 		auto iCount = std::count_if(sSource.begin(), sSource.end(), [](unsigned char iByte)
 		{
@@ -556,7 +645,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDraft(uint64_t iMemberId
 		});
 		RequestError::Check(iCount > 0 && iCount <= 30000, 400, "请提供 1 至 30000 字的报告");
 		ModelSlot stSlot(m_stModelInUse);
-		stResult = co_await Import(iMemberId, sModel, sSource, {});
+		stResult = co_await Import(iMemberId, stRoute, sSource, {}, pProgress);
 		co_return ServiceStatus{};
 	}
 	catch (const std::exception& stError)
@@ -565,7 +654,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDraft(uint64_t iMemberId
 	}
 }
 
-OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMemberId, const OI::RpcData::ModelSelection& stSelection, const std::string& sMimeType, const std::string& sFile, OI::RpcData::ImportResult& stResult)
+OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, const std::string& sMimeType, const std::string& sFile, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	try
 	{
@@ -573,13 +662,13 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMembe
 		ReportFile::Validate(sMimeType, sFile);
 		const auto vProviders = DocumentProviders();
 		RequestError::Check(std::find(vProviders.begin(), vProviders.end(), stSelection.sProvider) != vProviders.end(), 400, "所选模型未启用原件识别");
-		const auto sModel = ModelName(stSelection.sProvider);
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
 		ModelSlot stSlot(m_stModelInUse);
 		std::string sEncoded(4 * ((sFile.size() + 2) / 3) + 1, '\0');
 		const int iEncoded = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(sEncoded.data()), reinterpret_cast<const unsigned char*>(sFile.data()), static_cast<int>(sFile.size()));
 		RequestError::Check(iEncoded > 0, 500, "文件编码失败");
 		sEncoded.resize(static_cast<size_t>(iEncoded));
-		stResult = co_await Import(iMemberId, sModel, sEncoded, sMimeType);
+		stResult = co_await Import(iMemberId, stRoute, sEncoded, sMimeType, pProgress);
 		co_return ServiceStatus{};
 	}
 	catch (const std::exception& stError)
@@ -588,13 +677,13 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMembe
 	}
 }
 
-OI::Coro::TaskResult<ServiceStatus> ModelService::Summarize(uint64_t iMemberId, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::SummaryResult& stResult)
+OI::Coro::TaskResult<ServiceStatus> ModelService::Summarize(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::SummaryResult& stResult)
 {
 	try
 	{
 		RequestError::Check(stSelection.bConsent, 400, "请确认向所选模型发送文字");
-		const auto sModel = ModelName(stSelection.sProvider);
-		stResult = co_await Summary(iMemberId, stSelection.sProvider, sModel);
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
+		stResult = co_await Summary(iMemberId, stSelection.sProvider, stRoute);
 
 		co_return ServiceStatus{};
 	}

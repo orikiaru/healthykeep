@@ -353,7 +353,11 @@ const relay=http.createServer(async(req,res)=>{
   }
   if (instruction === prompts.summary) assert.ok(!JSON.stringify(request.messages[1]).includes('sourceId'));
   const recognizedSex = !Array.isArray(part) && calls === 2 ? 'male' : 'female';
-  const content=importing?JSON.stringify({...report('2025-01-01',weight), sex: recognizedSex}):'合成摘要';
+  const recognized = {...report('2025-01-01',weight), sex: recognizedSex};
+  if (importing && !Array.isArray(part) && !reviewing) {
+    recognized.metrics.push({name:'合成复核保留项',value:'7',unit:'',reference:''});
+  }
+  const content=importing?JSON.stringify(recognized):'合成摘要';
   res.setHeader('Content-Type','application/json');
   res.end(JSON.stringify({choices:[{message:{content}}]}));
 });
@@ -363,7 +367,8 @@ try {
   const draft=await api(alice,'POST','import/draft',{...selector,text:'合成报告'});
   assert.equal(draft.attempts,3);
   assert.equal(draft.sex,'female');
-  assert.equal(draft.metrics[0].value,'62');
+  assert.equal(draft.metrics.find(row=>row.name==='体重').value,'62');
+  assert.equal(draft.metrics.find(row=>row.name==='合成复核保留项').value,'7');
   assert.equal((await api(alice,'POST','summary',selector)).cached,false);
   assert.equal((await api(alice,'POST','summary',selector)).cached,true);
   const trend = {...selector, code:current.metrics[0].code, throughDay:current.day};

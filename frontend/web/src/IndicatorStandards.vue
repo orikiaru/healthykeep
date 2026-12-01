@@ -2,7 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 const props = defineProps({
+  providerLabel: { type: Function, required: true },
   admin: Boolean,
+  ruleSource: Object,
   sex: { type: String, default: "unknown" },
   reports: { type: Array, required: true },
   providers: { type: Array, required: true },
@@ -73,7 +75,22 @@ async function load() {
     loading.value = false;
   }
 }
-onMounted(load);
+onMounted(() => {
+  const source = props.ruleSource;
+  if (props.admin && source) {
+    openMode("match");
+    const match = rawItems.value.find(item => item.name === source.name && item.unit === source.unit && item.sex === source.sex);
+    if (match) {
+      rawId.value = match.key;
+      selectRaw();
+    } else {
+      inputName.value = source.name;
+      inputUnit.value = source.unit;
+      subjectSex.value = source.sex;
+    }
+  }
+  load();
+});
 watch(() => props.sex, () => { if (!props.admin) load(); });
 function clearSuggestion() {
   suggestionRequest?.abort();
@@ -247,7 +264,7 @@ async function save() {
               <option value="unknown">未填写</option><option value="male">男</option><option value="female">女</option>
             </select></label>
             <label v-if="providers.length">推荐模型<select v-model="provider" aria-label="推荐模型" @change="clearSuggestion">
-              <option v-for="item in providers" :key="item">{{ item }}</option>
+              <option v-for="item in providers" :key="item" :value="item">{{ providerLabel(item) }}</option>
             </select></label>
             <label v-if="providers.length" class="standard-consent"><input v-model="consent" type="checkbox" :disabled="suggesting" />
               同意将检查名称、单位、所选体检人性别和适用标准目录发送给模型</label>

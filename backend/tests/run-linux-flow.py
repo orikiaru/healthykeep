@@ -70,7 +70,7 @@ def check_flow(label, port, env, fixture, ttl=False):
 
 
 def run(work, stack, binary):
-    mysql_port, redis_port, api_port, relay_port, proxy_port = test_ports(5)
+    mysql_port, redis_port, api_port, relay_port, proxy_port, tls_port, personal_port = test_ports(7)
     datadir = work / "mysql"
     datadir.mkdir()
     root_password = secrets.token_hex(24)
@@ -118,6 +118,15 @@ def run(work, stack, binary):
                HEALTHYKEEP_RELAY_PORT=str(relay_port), TEST_RELAY_PORT=str(relay_port),
                HEALTHYKEEP_GPT_MODEL="fixture-multimodal", HEALTHYKEEP_GPT_DOCUMENTS="1",
                HEALTHYKEEP_RULES=str(CONFIG / "indicators.json"), HEALTHYKEEP_PROMPTS=str(CONFIG / "model-prompts.json"))
+    cert, key = work / "fixture.crt", work / "fixture.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
+                    "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], check=True, stderr=subprocess.DEVNULL)
+    env.update(HEALTHYKEEP_KEY_MASTER_1=secrets.token_hex(32), HEALTHYKEEP_KEY_MASTER_2=secrets.token_hex(32),
+               TEST_MYSQL_DEFAULTS=str(client), TEST_MYSQL_SOCKET=str(mysql_socket), HEALTHYKEEP_TLS_PROXY_TOKEN=secrets.token_hex(32),
+               HEALTHYKEEP_PERSONAL_CA=str(cert), TEST_TLS_KEY=str(key), NODE_EXTRA_CA_CERTS=str(cert),
+               HEALTHYKEEP_PERSONAL_DEEPSEEK_URL=f"https://localhost:{personal_port}/v1/chat/completions",
+               TEST_PERSONAL_PORT=str(personal_port), HEALTHYKEEP_PERSONAL_GPT_URL=f"https://localhost:{personal_port}/v1/chat/completions")
     stack.enter_context(service("healthykeep", [binary, "--config", app_config], api_port, work, env))
     username = "admin_" + secrets.token_hex(6)
     fixture = work / "admin.json"
@@ -141,12 +150,19 @@ def run(work, stack, binary):
     site = site.replace("proxy_pass http://127.0.0.1:8766;", f"proxy_pass http://{HOST}:{api_port};")
     temp_paths = "\n".join(f"{kind}_temp_path {kind};" for kind in ("client_body", "proxy", "fastcgi", "scgi", "uwsgi"))
     nginx_config = work / "nginx.conf"
+    secure_site = site.replace('proxy_set_header X-HealthyKeep-Tls "";',
+                               'proxy_set_header X-HealthyKeep-Tls ' + env["HEALTHYKEEP_TLS_PROXY_TOKEN"] + ';')
+    tls_server = f"server {{ listen {HOST}:{tls_port} ssl; ssl_certificate {cert}; ssl_certificate_key {key}; {secure_site} }}"
     nginx_config.write_text("worker_processes 1; pid nginx.pid; error_log stderr; events {}\n"
         "http { log_format check '$status upstream=$upstream_status'; access_log status.log check;\n"
-        f"{temp_paths}\nserver {{listen {HOST}:{proxy_port};\n{site}\n}}}}\n")
+        f"{temp_paths}\nserver {{listen {HOST}:{proxy_port};\n{site}\n}} {tls_server} }}\n")
     stack.enter_context(service("nginx", ["nginx", "-p", str(work) + "/", "-c", nginx_config,
                                           "-g", "daemon off;"], proxy_port, work))
     check_flow("nginx HTTP and Redis expiry", proxy_port, env, fixture, ttl=True)
+    sql("INSERT INTO recognition_usage(member,day,count) SELECT id,DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR),12 "
+        f"FROM members WHERE name='{username}' ON DUPLICATE KEY UPDATE count=12", database)
+    subprocess.run(["node", ROOT / "backend/tests/byok-flow.mjs", fixture, str(tls_port), str(proxy_port)],
+                   env=env, check=True, timeout=360)
     statuses = (work / "status.log").read_text().splitlines()
     if "413 upstream=-" not in statuses or "200 upstream=200" not in statuses:
         raise RuntimeError("Missing nginx size-limit or forwarding result")
@@ -155,7 +171,7 @@ def run(work, stack, binary):
 if __name__ == "__main__":
     if os.getuid() == 0:
         raise SystemExit("Run as an ordinary Linux user so mysqld can run in the temporary directory.")
-    for command in ("node", "mysql", "mysqld", "redis-server", "nginx"):
+    for command in ("node", "mysql", "mysqld", "redis-server", "nginx", "openssl"):
         if not shutil.which(command):
             raise SystemExit(f"{command} is required on PATH")
     binary = Path(os.environ.get("HK_TEST_BINARY", ROOT / "backend/deploy/bin/healthykeep")).resolve()

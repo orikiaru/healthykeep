@@ -8,6 +8,7 @@ struct ServiceStatus
 {
 	int32_t iCode = 0;
 	std::string sErrMsg;
+	std::string sUpstreamType{};
 	static ServiceStatus FromException(const std::exception& stError);
 };
 

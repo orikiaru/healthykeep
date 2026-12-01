@@ -1,6 +1,7 @@
 #include "healthserver.h"
 #include "app.h"
 #include "auth.h"
+#include "provider_key.h"
 #include "oi_redis.h"
 #include "oi_rpcdata_accountcredentials.h"
 #include "oi_rpcdata_accountreview.h"
@@ -42,6 +43,10 @@ int32_t HealthServer::Init()
 	{
 		return iStatus;
 	}
+	Register("GET", "/api/account/model-key", ManageProviderKey);
+	Register("POST", "/api/account/model-key", ManageProviderKey);
+	Register("PUT", "/api/account/model-key", ManageProviderKey);
+	Register("DELETE", "/api/account/model-key", ManageProviderKey);
 	Register("POST", "/api/auth/register", RegisterAccount);
 	Register("POST", "/api/auth/token", Login);
 	Register("DELETE", "/api/auth/token", Logout);
@@ -100,7 +105,13 @@ uint64_t HealthServer::ReadId(const OI::Http::Request& stRequest, const std::str
 void HealthServer::ReplyError(OI::Http::Response& stResponse, const ServiceStatus& stStatus)
 {
 	stResponse.iStatus = stStatus.iCode;
-	stResponse.sContentType = "text/plain; charset=utf-8";
+	stResponse.sContentType = stStatus.sUpstreamType.empty() ? "text/plain; charset=utf-8" : stStatus.sUpstreamType;
+	if (!stStatus.sUpstreamType.empty())
+	{
+		stResponse.vHeaders.emplace_back("X-HealthyKeep-Model-Error", "1");
+		stResponse.vHeaders.emplace_back("Content-Disposition", "attachment");
+		stResponse.vHeaders.emplace_back("Content-Security-Policy", "sandbox");
+	}
 	stResponse.sBody = stStatus.sErrMsg;
 }
 
@@ -234,7 +245,7 @@ OI::Coro::Task HealthServer::Summarize(const OI::Http::Request& stRequest, OI::H
 		OI::RpcData::ModelSelection stSelection;
 		RequestError::Check(stRequest.GetJson(stSelection) == OI_OK, 400, "模型请求格式错误");
 		OI::RpcData::SummaryResult stResult;
-		const auto stStatus = co_await ModelService::Summarize(iMemberId, stSelection, stResult);
+		const auto stStatus = co_await ModelService::Summarize(iMemberId, ProviderKey::TrustedTls(stRequest), stSelection, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
@@ -327,10 +338,11 @@ OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI:
 		OI::RpcData::ModelSelection stSelection;
 		OI::RpcData::ImportResult stResult;
 		ServiceStatus stStatus;
+		const bool bTls = ProviderKey::TrustedTls(stRequest);
+		std::string sMime;
 		if (stRequest.sContentType.substr(0, stRequest.sContentType.find(';')) == "application/json")
 		{
 			RequestError::Check(stRequest.GetJson(stSelection) == OI_OK, 400, "模型请求格式错误");
-			stStatus = co_await ModelService::ImportDraft(iMemberId, stSelection, stResult);
 		}
 		else
 		{
@@ -339,7 +351,70 @@ OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI:
 			RequestError::Check(pProvider && !pProvider->empty(), 400, "请选择识别模型");
 			stSelection.sProvider = *pProvider;
 			stSelection.bConsent = pConsent && *pConsent == "true";
-			stStatus = co_await ModelService::ImportDocument(iMemberId, stSelection, stRequest.sContentType, stRequest.sBody, stResult);
+			sMime = stRequest.sContentType;
+		}
+		const auto* pAccept = stRequest.GetHeader("Accept");
+		if (pAccept && *pAccept == "text/event-stream")
+		{
+			auto pStream = std::make_shared<RecognitionProgress>();
+			std::string sFile = sMime.empty() ? std::string() : stRequest.sBody;
+			auto fnImport = [iMemberId, bTls, stSelection = std::move(stSelection), sMime, sFile = std::move(sFile), pStream]() -> OI::Coro::Task
+			{
+				try
+				{
+					OI::RpcData::ImportResult stDraft;
+					ServiceStatus stOutcome;
+					if (sMime.empty())
+					{
+						stOutcome = co_await ModelService::ImportDraft(iMemberId, bTls, stSelection, stDraft, pStream);
+					}
+					else
+					{
+						stOutcome = co_await ModelService::ImportDocument(iMemberId, bTls, stSelection, sMime, sFile, stDraft, pStream);
+					}
+					if (stOutcome.iCode)
+					{
+						pStream->Fail(stOutcome.iCode, stOutcome.sErrMsg);
+					}
+					else
+					{
+						Json::Value stJson;
+						stDraft.ToJson(stJson);
+						pStream->Complete(stJson);
+					}
+				}
+				catch (const std::exception& stError)
+				{
+					const auto stFailure = ServiceStatus::FromException(stError);
+					pStream->Fail(stFailure.iCode, stFailure.sErrMsg);
+				}
+			};
+			auto fnWatch = [pWeak = std::weak_ptr<RecognitionProgress>(pStream)]() -> OI::Coro::Task
+			{
+				while (!pWeak.expired())
+				{
+					if (auto pActive = pWeak.lock())
+					{
+						pActive->CheckActivity();
+					}
+					co_await OI::Coro::yield(1000);
+				}
+			};
+			OI::Coro::StartTask(std::move(fnWatch));
+			OI::Coro::StartTask(std::move(fnImport));
+			stResponse.iStatus = 200;
+			stResponse.sContentType = "text/event-stream";
+			stResponse.vHeaders.emplace_back("X-Accel-Buffering", "no");
+			stResponse.pBodySource = std::move(pStream);
+			co_return;
+		}
+		if (sMime.empty())
+		{
+			stStatus = co_await ModelService::ImportDraft(iMemberId, bTls, stSelection, stResult);
+		}
+		else
+		{
+			stStatus = co_await ModelService::ImportDocument(iMemberId, bTls, stSelection, sMime, stRequest.sBody, stResult);
 		}
 		Reply(stResponse, stStatus, stResult);
 	}
@@ -410,7 +485,7 @@ OI::Coro::Task HealthServer::SuggestStandard(const OI::Http::Request& stRequest,
 		OI::RpcData::StandardSuggestionRequest stInput;
 		RequestError::Check(stRequest.GetJson(stInput) == OI_OK, 400, "关键词请求格式错误");
 		OI::RpcData::StandardSuggestion stResult;
-		const auto stStatus = co_await ModelService::SuggestStandard(iActorId, stInput, stResult);
+		const auto stStatus = co_await ModelService::SuggestStandard(iActorId, ProviderKey::TrustedTls(stRequest), stInput, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
@@ -427,7 +502,7 @@ OI::Coro::Task HealthServer::AnalyzeTrend(const OI::Http::Request& stRequest, OI
 		OI::RpcData::MetricTrendRequest stSelection;
 		RequestError::Check(stRequest.GetJson(stSelection) == OI_OK, 400, "请求格式错误");
 		OI::RpcData::SummaryResult stResult;
-		const auto stStatus = co_await ModelService::AnalyzeTrend(iMemberId, stSelection, stResult);
+		const auto stStatus = co_await ModelService::AnalyzeTrend(iMemberId, ProviderKey::TrustedTls(stRequest), stSelection, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
@@ -507,6 +582,31 @@ OI::Coro::Task HealthServer::ReviewAccount(const OI::Http::Request& stRequest, O
 		RequestError::Check(stRequest.GetJson(stReview) == OI_OK, 400, "请求格式错误");
 		OI::RpcData::AccountStatus stResult;
 		const auto stStatus = co_await AuthService::Review(iMemberId, stReview, stResult);
+		Reply(stResponse, stStatus, stResult);
+	}
+	catch (const std::exception& stError)
+	{
+		ReplyError(stResponse, ServiceStatus::FromException(stError));
+	}
+}
+
+OI::Coro::Task HealthServer::ManageProviderKey(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
+{
+	try
+	{
+		RequestError::Check(ProviderKey::TrustedTls(stRequest), 403, "请通过 HTTPS 管理个人模型密钥");
+		const auto iMember = co_await Authenticate(stRequest, stResponse);
+		const auto* pProvider = stRequest.mQuery.Get("provider");
+		RequestError::Check(pProvider && !pProvider->empty(), 400, "缺少模型线路");
+		OI::RpcData::ProviderKeyInput stInput;
+		if (stRequest.sMethod == "PUT")
+		{
+			Json::Value stFields;
+			RequestError::Check(stRequest.sBody.size() < 8192 && stRequest.GetJson(stFields) == OI_OK && stFields.isObject() &&
+			    stFields.size() == 2 && stFields.isMember("envelope") && stFields.isMember("version") && stInput.FromJson(stFields), 400, "只接受加密后的密钥和版本");
+		}
+		OI::RpcData::ProviderKeyStatus stResult;
+		const auto stStatus = co_await ProviderKey::Manage(iMember, *pProvider, stRequest.sMethod, stInput, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)

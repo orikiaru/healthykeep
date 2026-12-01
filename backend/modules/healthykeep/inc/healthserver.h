@@ -14,6 +14,7 @@ class HealthServer : public OI::Http::ServerManager
 	const std::string GetIDString() override;
 
   private:
+	static OI::Coro::Task ManageProviderKey(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task RegisterAccount(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task Login(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task Logout(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);

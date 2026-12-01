@@ -1,10 +1,15 @@
 #include "app.h"
+#include "provider_key.h"
 #include "oi_timer_helper.h"
 #include <openssl/evp.h>
 #include <cstdlib>
 
 ServiceStatus ServiceStatus::FromException(const std::exception& stError)
 {
+	if (const auto* pUpstream = dynamic_cast<const ModelResponseError*>(&stError))
+	{
+		return {pUpstream->iStatus, pUpstream->sBody, pUpstream->sContentType};
+	}
 	if (const auto* pError = dynamic_cast<const RequestError*>(&stError))
 	{
 		return {pError->iStatus, pError->what()};

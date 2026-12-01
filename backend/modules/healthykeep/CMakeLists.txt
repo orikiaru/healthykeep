@@ -13,6 +13,8 @@ set(MODULE_SRCS
         src/standards.cpp
         src/report_write.cpp
         src/models.cpp
+        src/recognition_stream.cpp
+        src/provider_key.cpp
         src/support.cpp
     )
 #可执行程序

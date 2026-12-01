@@ -1,0 +1,31 @@
+#pragma once
+#include "app.h"
+#include "oi_http.h"
+#include "oi_coro.h"
+#include "oi_rpcdata_providerkeyinput.h"
+#include "oi_rpcdata_providerkeystatus.h"
+
+struct ModelRoute
+{
+	std::string sProvider;
+	std::string sModel;
+	std::string sApiKey;
+	~ModelRoute();
+};
+
+class ProviderKey
+{
+  public:
+	static std::string Redact(std::string sText, const std::string& sKey);
+	static bool TrustedTls(const OI::Http::Request& stRequest);
+	static OI::Coro::TaskResult<ModelRoute> Resolve(uint64_t iMember, const std::string& sProvider, std::string sPlatformModel, bool bTls);
+	static OI::Coro::TaskResult<ServiceStatus> Manage(uint64_t iMember, const std::string& sProvider, const std::string& sMethod, const OI::RpcData::ProviderKeyInput& stInput, OI::RpcData::ProviderKeyStatus& stResult);
+};
+
+class ModelResponseError : public RequestError
+{
+  public:
+	ModelResponseError(const OI::Http::Response& stResponse, const std::string& sKey);
+	std::string sBody;
+	std::string sContentType;
+};

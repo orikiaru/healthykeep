@@ -89,7 +89,8 @@ Page({
       header: { Authorization: 'Bearer ' + this.access },
       success: r => {
         if (r.statusCode >= 200 && r.statusCode < 300) return resolve(r.data)
-        if (r.statusCode === 401 && this.access && path !== '/api/auth/token') {
+        const modelError = Object.keys(r.header || {}).some(name => name.toLowerCase() === 'x-healthykeep-model-error')
+        if (r.statusCode === 401 && !modelError && this.access && path !== '/api/auth/token') {
           this.clearSession()
           return reject(new Error('登录已过期，请重新登录'))
         }

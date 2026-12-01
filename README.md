@@ -13,7 +13,7 @@ cmake --build build/service --target healthykeep
 
 档案服务固定使用单线程调度业务协程。长时间等待模型响应时协程会让出执行权，同步 MySQL 调用由框架的阻塞池执行。
 
-根目录 CMake 是构建入口，`backend/CMakeLists.txt` 是兼容旧入口的 shim。可执行文件为 `backend/deploy/bin/healthykeep`。配置阶段从 `vendor/openidea` 复制框架到 `backend/.framework`，并从协议源生成模块和 SQL。先在 MySQL 8 中创建空库和可访问该库的业务账号，再将 `backend/module/mysql_script` 中由 `db.proto` 与 `report.proto` 导出的十张应用表 SQL 逐个导入该库。账号与审核状态保存在 MySQL，令牌保存在 Redis。例如，使用已配置身份的 MySQL 客户端：
+根目录 CMake 是构建入口，`backend/CMakeLists.txt` 是兼容旧入口的 shim。可执行文件为 `backend/deploy/bin/healthykeep`。配置阶段从 `vendor/openidea` 复制框架到 `backend/.framework`，并从协议源生成模块和 SQL。先在 MySQL 8 中创建空库和可访问该库的业务账号，再将 `backend/module/mysql_script` 中由 `db.proto` 与 `report.proto` 导出的应用表 SQL 逐个导入该库。账号与审核状态保存在 MySQL，令牌保存在 Redis。例如，使用已配置身份的 MySQL 客户端：
 
 ```sh
 mysql -e "CREATE DATABASE IF NOT EXISTS healthykeep CHARACTER SET utf8mb4"
@@ -22,7 +22,7 @@ for sql in backend/module/mysql_script/*.sql; do
 done
 ```
 
-本次部署从空库重建，不迁移旧数据。导入时检查每个命令的退出状态和错误。
+以上循环仅用于空库初始化。已有部署先备份并核对结构，只增量导入新增的 `backend/module/mysql_script/provider_keys.sql`，不要重复执行全量初始化；检查命令退出状态和错误。原 SQLite 数据不自动迁移。
 
 设置业务进程环境变量：`HEALTHYKEEP_MYSQL_HOST`（默认 `127.0.0.1`）、`HEALTHYKEEP_MYSQL_PORT`（默认 `3306`）、`HEALTHYKEEP_MYSQL_DATABASE`（默认 `healthykeep`）、必填的 `HEALTHYKEEP_MYSQL_USER`、`HEALTHYKEEP_MYSQL_PASSWORD` 和可选的 `HEALTHYKEEP_MYSQL_CA`（CA 文件路径）。通过安全的环境注入方式提供密码。 Redis 地址、端口和超时在 `backend/deploy/config/healthykeep.toml` 的 `[RedisClient]` 中配置；如实例启用认证，通过安全的环境注入方式设置 `HEALTHYKEEP_REDIS_PASSWORD`。部署时应使用专用 Redis 并限制网络访问。
 
@@ -69,13 +69,19 @@ litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
 
 报告识别、指标趋势分析和标准标签推荐共用服务端维护的提示词配置文件。默认路径为 `backend/deploy/config/model-prompts.json`，可通过 `HEALTHYKEEP_PROMPTS` 指定其他路径。更新提示词后重启 HealthyKeep 业务服务即可生效。
 
-成员自带模型密钥（BYOK）已列入待办。当前服务使用管理员配置的转发线路，HTTP 试用入口不提供成员 API key 录入。请勿在聊天中发送密钥。个人密钥的授权、加密和 HTTPS 接入要求见[需求与交接记录](todo.md)。
+个人模型密钥的服务端接口按成员和提供商隔离；已配置个人密钥时使用该线路的个人凭据，失败不会自动回退平台额度。未配置时仍使用平台转发线路。HTTP 17011 不支持管理个人密钥，也不能使用已配置的个人模型；请勿在聊天中发送密钥。在 HTTPS Web 入口登录后，从右上角账号菜单进入「个人模型密钥」，选择线路后保存或撤销；模型选择处显示个人密钥或平台额度。端到端验证进度见[交接记录](todo.md)。
+
+启用个人密钥需要可信 HTTPS nginx 终止客户端 TLS，业务端口只允许可信代理访问。参考 [HTTPS nginx 示例](frontend/web/nginx-byok.conf.example)：在受限权限的独立配置文件中设置 `proxy_set_header X-HealthyKeep-Tls`，值与业务进程的 `HEALTHYKEEP_TLS_PROXY_TOKEN` 一致，至少 32 字符；不得接受客户端传入的同名头。HTTP 代理必须清空该头。个人模型请求经 HTTPS 直连提供商；自定义 `HEALTHYKEEP_PERSONAL_GPT_URL` 或 `HEALTHYKEEP_PERSONAL_DEEPSEEK_URL` 时也必须使用 HTTPS。
+
+通过安全环境注入设置当前正整数版本 `HEALTHYKEEP_KEY_VERSION`（默认 1）和对应 `HEALTHYKEEP_KEY_MASTER_<n>`（64 位十六进制字符串）。保留所有仍被密文引用的旧版本根密钥；注册时生成的成员随机 digest 与根密钥分域派生上传和存储 AES 密钥。存储采用 AES-256-GCM，封装为 12 字节 IV、16 字节 TAG、密文，按成员和提供商关联版本。轮换时先切换所有写入进程到新版本，保留新旧根密钥，再运行 `python3 backend/tools/rotate-provider-keys.py`；工具逐条重加密并核验。运行环境需安装 Python 的 `PyMySQL` 和 `cryptography`，安全注入 `HEALTHYKEEP_KEY_VERSION`、新旧 `HEALTHYKEEP_KEY_MASTER_<n>` 和上文 MySQL 环境变量（可选 CA）；备份并确认所有记录已迁移后再停用旧根密钥。根密钥、代理令牌和提供商密钥不得写入仓库、日志或错误输出。
 
 同一成员、同一天的同一规范化原名按一条指标合并：不存在则新增，已有空字段可补全，完全重复忽略。如果原值、单位或参考范围存在不同的非空值，整批返回 409，需打开原报告编辑修正。空名称行忽略；有名称但暂无结果的项目可保留待补。
 
 报告可关联来源文件：保存原件及 JPEG 缩略图，并将识别或录入的指标关联到来源。相同成员上传的相同原件按 SHA-256 去重；不同成员的文件各自隔离。编辑报告时可按来源批量移除对应指标。
 
-Web 识别页保留本机 OCR 文字供核对，确认后发送 PDF 或图片附件。常规文件以约 100 KB 为目标，优先压缩图片并保留 PDF 的文字层。CT 和核磁图片单独选择，可按原始清晰度上传。每次最多发送 8 MiB，独立解析两次，遇到分歧最多复核一次。体检日期上限与每日调用额度均按北京时间计算，每日额度在北京时间零点切换。性别也参与两次识别的核对；无法确认时为未知，草稿由本人核对后保存。AI 推荐标准时只提供该报告性别适用的标准；不能仅凭体检人性别将通用项目判为专属项目。
+Web 识别常规报告时，支持文件的模型可以接收 PDF 或图片原件；选择文字模型时，可核对本机 OCR 提取的文字或粘贴报告文字，同意后仅发送文字。常规文件以约 100 KB 为目标，优先压缩图片并保留 PDF 的文字层。CT 和核磁图片单独选择，仅支持文件模型，可按原始清晰度上传原件。每次最多发送 8 MiB，独立解析两次，遇到分歧最多复核一次。平台额度按成员每天识别 12 次、分析 5 次计算，每次实际模型请求计一次；个人模型不计入平台额度，但提供商仍可能返回 429。体检日期上限与每日调用额度均按北京时间计算，每日额度在北京时间零点切换。性别也参与两次识别的核对；无法确认时为未知，草稿由本人核对后保存。AI 推荐标准时只提供该报告性别适用的标准；不能仅凭体检人性别将通用项目判为专属项目。
+
+识别请求使用同一个 POST 接口：Web 通过 `Accept: text/event-stream` 协商 SSE 实时进度，普通 JSON 客户端仍可使用原有响应。模型增量只向客户端报告识别阶段和输出活动时间，不展示模型增量内容；连续 100 秒无实际输出会超时，每轮最多等待 5 分钟。旧的非流式个人模型接口超时为 75 秒。
 
 每个指标可以展开截至所选日期的历史曲线和原值表。`POST /api/trend` 接收指标代码、截止日期、模型和本次同意标志。服务器从本人的数据库记录构造模型输入，指示模型按单位区分数据，描述趋势与局限，提供复测或就诊沟通建议。按成员、模型、提示词和数据内容缓存，同一输入重复查看可复用结果。
 

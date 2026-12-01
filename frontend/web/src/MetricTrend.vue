@@ -3,6 +3,7 @@ import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { referenceLines, resolveReferences } from "./trend-references.mjs";
 
 const props = defineProps({
+  providerLabel: { type: Function, required: true },
   reports: Array, row: Object, day: String, providers: Array, api: Function,
 });
 const dialog = ref(null), chosenModel = ref(""), consent = ref(false);
@@ -168,7 +169,7 @@ async function analyze() {
         <p v-if="observations.length < 2">至少需要两次有原始结果的记录才能分析变化。</p>
         <template v-else>
           <label>分析模型 <select v-model="chosenModel" :disabled="waiting" @change="resetAnalysis">
-            <option v-for="provider in providers" :key="provider">{{ provider }}</option>
+            <option v-for="provider in providers" :key="provider" :value="provider">{{ providerLabel(provider) }}</option>
           </select></label>
           <label class="trend-consent"><input v-model="consent" type="checkbox" :disabled="waiting" />
             同意将此项指标的日期、原值、单位和参考范围发送给所选模型</label>

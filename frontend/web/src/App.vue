@@ -10,6 +10,9 @@ import {
 } from "./remember.js";
 import { Capacitor } from "@capacitor/core";
 import { prepareReportFile } from "./report-compression.js";
+import {readRecognition} from "./recognition-stream.js";
+import RecognitionProgress from "./RecognitionProgress.vue";
+import ModelKeys from "./ModelKeys.vue";
 import MetricTrend from "./MetricTrend.vue";
 import IndicatorStandards from "./IndicatorStandards.vue";
 import SourceThumbnail from "./SourceThumbnail.vue";
@@ -47,9 +50,29 @@ const access = ref(""),
 const reportSources = ref([]), viewingSource = ref(null), removeTarget = ref(null);
 const removalDialog = ref(null), sourcePicker = ref(null);
 const accountMenu = ref(null), accountOrigin = ref("workspace");
-const accountPage = computed(() => view.value === "password" || view.value === "admin");
+const accountPage = computed(() => ["password", "admin", "keys"].includes(view.value));
 const accountFromStandards = computed(() => accountPage.value && accountOrigin.value === "standards");
 const accountReturnLabel = computed(() => accountOrigin.value === "standards" ? "返回指标标准库" : "返回档案");
+const keySources = ref({});
+function setKeySource(providerName, configured) {
+  keySources.value = {...keySources.value, [providerName]: configured ? "个人密钥" : "平台额度"};
+}
+function providerLabel(name) {
+  return keySources.value[name] ? name + " · " + keySources.value[name] : name;
+}
+watch(providers, async routes => {
+  keySources.value = {};
+  if (location.protocol !== "https:") return;
+  const token = access.value;
+  await Promise.all(routes.map(async name => {
+    try {
+      const result = await api("/api/account/model-key?provider=" + encodeURIComponent(name));
+      if (access.value === token) setKeySource(name, result.configured);
+    } catch {
+      // Keep the route selectable when its status cannot be loaded.
+    }
+  }));
+});
 const sourceById = computed(() => new Map(reportSources.value.map(item => [item.id, item])));
 const removalSource = computed(() => sourceById.value.get(removeTarget.value?.sourceId));
 const removedSources = reactive(new Set());
@@ -61,7 +84,15 @@ const removalCount = computed(() => {
   const hidden = removedSources.has(id) ? 0 : Math.max(0, (removalSource.value?.metricCount || 0) - previouslyVisible);
   return visible + hidden;
 });
+const importProviders = computed(() => fileKind.value === "imaging" ? documentProviders.value : providers.value);
+const sendFile = computed(() => documentProviders.value.includes(provider.value));
+watch(importProviders, routes => {
+  if (!routes.includes(provider.value)) provider.value = routes[0] || "";
+}, {flush: "sync"});
+watch(provider, () => { consent.value = false; });
 const appendImport = ref(false);
+const awaitingComparison = ref(false);
+const comparisonState = ref(null);
 const sexLabels = { unknown: "未填写", male: "男", female: "女" };
 function reportSex(value) {
   return value === "male" || value === "female" ? value : "unknown";
@@ -93,7 +124,7 @@ onMounted(async () => {
 let navigatingBack = false;
 let returningHome = false;
 const childView = () =>
-  ["editor", "import", "admin", "password", "standards"].includes(view.value) ||
+  ["editor", "import", "admin", "password", "keys", "standards"].includes(view.value) ||
   (view.value === "login" && authMode.value === "register");
 watch(
   childView,
@@ -208,9 +239,9 @@ async function api(path, options = {}, responseType = "json") {
     let msg = await res.text();
     try {
       const data = JSON.parse(msg);
-      msg = typeof data?.error === "string" ? data.error : "";
+      msg = typeof data?.error === "string" ? data.error : (data?.error?.message || msg);
     } catch {}
-    if (res.status === 401 && token && access.value === token && path !== "/api/auth/token") {
+    if (res.status === 401 && !res.headers.has("X-HealthyKeep-Model-Error") && token && access.value === token && path !== "/api/auth/token") {
       await clearToken();
       clearSession();
       await restoreRemembered();
@@ -219,6 +250,8 @@ async function api(path, options = {}, responseType = "json") {
     }
     throw Error(msg.trim() || "请求失败");
   }
+  if (typeof responseType === "function" && res.headers.get("Content-Type")?.startsWith("text/event-stream"))
+    return readRecognition(res, responseType);
   if (responseType === "blob") return res.blob();
   if (res.status === 204) return {};
   const body = await res.text();
@@ -274,7 +307,7 @@ async function restoreSession() {
     reports.value = archive.reports;
     providers.value = archive.providers;
     documentProviders.value = archive.documentProviders || [];
-    provider.value = documentProviders.value[0] || "";
+    provider.value = documentProviders.value[0] || providers.value[0] || "";
     selected.value = String(archive.reports[0]?.id || "");
     password.value = "";
     view.value = "workspace";
@@ -319,7 +352,7 @@ async function login() {
     reports.value = a.reports;
     providers.value = a.providers;
     documentProviders.value = a.documentProviders || [];
-    provider.value = documentProviders.value[0] || "";
+    provider.value = documentProviders.value[0] || providers.value[0] || "";
     selected.value = String(a.reports[0]?.id || "");
     const warning = await saveRemembered(
       rememberMode.value,
@@ -403,8 +436,18 @@ function leaveAccountPage() {
   if (accountOrigin.value === "standards") openStandards();
   else returnToWorkspace();
 }
-function openStandards() {
+const ruleSource = ref(null);
+function configureRule(item) {
+  const current = item.current?.code?.startsWith("raw/");
+  const metric = current ? item.current : item.previous;
+  const day = current ? report.value.day : report.value.previousDay;
+  const source = reports.value.find(entry => entry.day === day &&
+    entry.metrics?.some(row => row.code === metric.code && row.unit === metric.unit));
+  openStandards({ name: metric.name, unit: metric.unit || "", sex: source?.sex || "unknown" });
+}
+function openStandards(source = null) {
   ++generation;
+  ruleSource.value = source;
   status.value = "";
   view.value = "standards";
 }
@@ -622,6 +665,7 @@ async function save() {
   }
 }
 function cancel() {
+  awaitingComparison.value = false;
   pending?.abort();
   pending = null;
   reading.value = false;
@@ -692,7 +736,7 @@ async function prepareFile(readText = false) {
     else if (readText) source.value = "";
     status.value =
       textResult.status === "rejected"
-        ? "本机文字读取失败，仍可核对文件并上传。"
+        ? "本机文字读取失败，可以手动粘贴报告文字，或选择支持文件的模型。"
         : "请核对文字和文件，再选择模型并确认发送。";
   } catch (e) {
     if (!c.signal.aborted) status.value = e.message;
@@ -726,32 +770,42 @@ async function read(event) {
 async function recognize() {
   const file = uploadFile.value;
   const original = selectedFile.value;
-  if (!documentProviders.value.includes(provider.value)) {
+  if (!importProviders.value.includes(provider.value)) {
     status.value = "尚未配置支持文件识别的模型线路。";
     return;
   }
-  if (!file || !original) {
+  if (sendFile.value && (!file || !original)) {
     status.value = "请选择报告文件。";
     return;
   }
-  if (file.size > 8 * 1024 * 1024) {
+  if (sendFile.value && file.size > 8 * 1024 * 1024) {
     status.value = "发送文件超过 8 MB，请缩小后重试。";
     return;
   }
   cancel();
   const c = (pending = new AbortController());
   reading.value = true;
-  status.value = "正在独立解析并比对结果，最多 3 次…";
+  status.value = "";
   try {
-    const query = new URLSearchParams({
-      provider: provider.value,
-      consent: String(consent.value),
-    });
-    const draft = await api("/api/import/draft?" + query, {
-      method: "POST",
-      headers: { "Content-Type": file.type || "application/octet-stream" },
-      body: file,
-      signal: c.signal,
+    const selection = {provider: provider.value, consent: consent.value};
+    let path = "/api/import/draft";
+    let body, contentType;
+    if (sendFile.value) {
+      path += "?" + new URLSearchParams(selection);
+      body = file;
+      contentType = file.type || "application/octet-stream";
+    } else {
+      const text = source.value.trim();
+      if (!text || Array.from(text).length > 30000) throw Error("请提供 1 至 30000 字的报告文字。");
+      body = JSON.stringify({...selection, text});
+      contentType = "application/json";
+    }
+    comparisonState.value = null;
+    awaitingComparison.value = true;
+    const draft = await api(path, {
+      method: "POST", headers: {"Content-Type": contentType, Accept: "text/event-stream"}, body, signal: c.signal,
+    }, state => {
+      if (!c.signal.aborted) comparisonState.value = {...state, received: performance.now()};
     });
     if (c.signal.aborted) return;
     if (!draft.metrics?.length) throw Error("文件中未识别到指标，可返回手动录入。");
@@ -767,7 +821,7 @@ async function recognize() {
       day.value = draft.day || today();
     }
     if (sex.value === "unknown") sex.value = importedSex;
-    const id = registerLocalFile(original);
+    const id = original ? registerLocalFile(original) : 0;
     metrics.value = [...prior, ...draft.metrics.map(row => metricRow(row, id))];
     selectedFile.value = null;
     uploadFile.value = null;
@@ -779,7 +833,10 @@ async function recognize() {
   } catch (e) {
     if (!c.signal.aborted) status.value = e.message;
   } finally {
-    if (pending === c) reading.value = false;
+    if (pending === c) {
+      reading.value = false;
+      awaitingComparison.value = false;
+    }
   }
 }
 async function remove() {
@@ -855,6 +912,10 @@ function printReport() {
         {{ authMode === "login" ? "注册账号" : "返回登录" }}
       </button>
     </form>
+    <section v-if="view === 'keys'">
+      <button type="button" class="quiet back" @click="leaveAccountPage">← {{ accountReturnLabel }}</button>
+      <ModelKeys :providers="providers" :api="api" @change="setKeySource" />
+    </section>
     <form v-if="view === 'password'" @submit.prevent="changePassword">
       <button
         type="button"
@@ -937,13 +998,14 @@ function printReport() {
         </summary>
         <div class="account-actions">
           <button type="button" class="quiet" :disabled="busy" @click="openAccountPage('password')">修改密码</button>
+          <button type="button" class="quiet" :disabled="busy" @click="openAccountPage('keys')">个人模型密钥</button>
           <button v-if="isAdmin" type="button" class="quiet" :disabled="busy" @click="openAccountPage('admin')">账号审核</button>
           <button type="button" class="quiet" :disabled="busy" @click="closeAccountMenu(); logout()">退出</button>
         </div>
       </details>
     </nav>
     <IndicatorStandards v-if="view === 'standards' || accountFromStandards" v-show="view === 'standards'" :admin="isAdmin" :reports="reports"
-      :providers="providers" :sex="selectedSex" :api="api" :save-standard="saveStandard" />
+      :providers="providers" :provider-label="providerLabel" :sex="selectedSex" :rule-source="ruleSource" :api="api" :save-standard="saveStandard" />
     <div v-if="view === 'workspace'" id="workspace">
       <nav class="workspace-toolbar">
         <div class="toolbar-top">
@@ -1035,9 +1097,11 @@ function printReport() {
                     :reports="reports"
                     :row="item"
                     :day="report.day"
-                    :providers="providers"
+                    :providers="providers" :provider-label="providerLabel"
                     :api="api"
                   />
+                  <button v-if="isAdmin && (item.current?.code?.startsWith('raw/') || item.previous?.code?.startsWith('raw/'))"
+                    type="button" class="quiet" @click="configureRule(item)">设置项目规则</button>
                 </td>
               </tr>
             </tbody></table
@@ -1150,31 +1214,23 @@ function printReport() {
           >；发送文件：{{ fileSize(uploadFile.size) }}</template
         >
       </p>
-      <p>
-        本机识别的文字仅供预览，不会发送；无论文字是否读取成功，确认后将发送所选文件。
-      </p>
-      <p>保存报告时，指标将关联所选原件。</p>
-      <label
-        >本机识别文字（仅预览）<textarea
-          v-model="source"
-          rows="12"
-          readonly
-          placeholder="文字读取失败时也可继续上传文件。"
-        ></textarea></label
-      ><label
-        >识别模型
-        <select v-model="provider">
-          <option v-for="p in documentProviders" :key="p">{{ p }}</option>
-        </select></label
-      >
-      <p v-if="!documentProviders.length">
-        尚未配置支持文件识别的模型线路，请联系管理员。
-      </p>
-      <p>每份独立解析两次，有分歧时再核对一次。每位成员每天最多调用 12 次。</p>
+      <label>识别模型
+        <select v-model="provider" :disabled="reading || !importProviders.length">
+          <option v-for="p in importProviders" :key="p" :value="p">{{ providerLabel(p) }} · {{ documentProviders.includes(p) ? '文件识别' : '文字识别' }}</option>
+        </select>
+      </label>
+      <p v-if="!importProviders.length">{{ fileKind === "imaging" ? '当前没有支持影像原件的模型。' : '尚未配置识别模型。' }}</p>
+      <p v-if="selectedFile">保存报告时，指标将关联所选原件。</p>
+      <label v-if="importProviders.length">
+        {{ sendFile ? "本机识别文字（仅预览）" : "发送给模型的报告文字" }}
+        <textarea v-model="source" rows="12" :readonly="sendFile || reading" @input="consent = false"
+          :placeholder="sendFile ? '文字读取失败时仍可发送所选文件。' : '可选择文件提取文字，也可直接粘贴报告文字。请核对后再发送。'"></textarea>
+      </label>
+      <p>每份报告独立解析两次，有分歧时再核对一次。平台密钥每人每天可调用识别模型 12 次；使用个人密钥时不计入平台额度。</p>
       <label
         ><input v-model="consent" type="checkbox" required />
-        已核对上方文字和文件，同意将文件发送给所选模型</label
-      ><button :disabled="reading || !uploadFile || !documentProviders.length">
+        {{ sendFile ? "同意将所选文件发送给模型" : "同意仅将上方报告文字发送给模型" }}</label
+      ><button :disabled="reading || !importProviders.length || (sendFile ? !uploadFile : !source.trim())">
         开始识别</button
       ><button
         type="button"
@@ -1183,6 +1239,7 @@ function printReport() {
       >
         {{ appendImport ? '取消本次识别' : '取消录入' }}
       </button>
+      <RecognitionProgress v-if="awaitingComparison" :state="comparisonState" />
     </form>
     <p id="status" role="status">{{ status }}</p>
   </main>

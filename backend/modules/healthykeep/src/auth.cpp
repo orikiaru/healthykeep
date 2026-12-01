@@ -106,6 +106,7 @@ OI::Coro::TaskResult<ServiceStatus> AuthService::Register(OI::RpcData::AccountCr
 		ValidateCredentials(stCredentials.sUsername, stCredentials.sPassword);
 		std::string sSalt = RandomHex(16);
 		std::string sHash = co_await PasswordHash(std::move(stCredentials.sPassword), sSalt);
+		// This immutable registration nonce also binds both versioned AES keys to this account.
 		OI::RpcData::MemberRow stMember(0, stCredentials.sUsername, RandomHex(32));
 		OI::Db::BoundSql stInsert;
 		RequestError::Check(OI::Db::BuildInsert(stMember.DbTableName(), stMember, stInsert) == OI_OK, 500, "成员注册映射错误");

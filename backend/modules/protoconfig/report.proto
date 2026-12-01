@@ -247,3 +247,13 @@ rpcdata ModelPromptConfig json {
     4 [json trend] vector<string> vTrend;
     5 [json standardMatching] vector<string> vStandardMatching;
 }
+rpcdata ProviderKeyInput json {
+    0 [json envelope] string sEnvelope;
+    1 [json version] uint32_t iVersion;
+}
+rpcdata ProviderKeyStatus json {
+    0 [json provider] string sProvider;
+    1 [json configured] bool bConfigured;
+    2 [json uploadKey] string sUploadKey;
+    3 [json version] uint32_t iVersion;
+}

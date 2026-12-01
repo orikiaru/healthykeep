@@ -58,3 +58,9 @@ rpcdata MetricStandardRow db(metric_standards) {
     6 [db revision] uint64_t iRevision;
     7 [db sex_scope] [dbtype VARCHAR 8] string sSexScope;
 }
+rpcdata ProviderKeyRow db(provider_keys) {
+    0 [db member] [dbkey] uint64_t iMember;
+    1 [db provider] [dbkey] [dbtype VARBINARY 32] string sProvider;
+    2 [db sealed] [dbtype VARBINARY 4096] string sSealed;
+    3 [db key_version] uint32_t iKeyVersion;
+}

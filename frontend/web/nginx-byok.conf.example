@@ -1,0 +1,18 @@
+# Add to a TLS virtual host after deploying frontend/web/dist.
+# Configure ssl_certificate and ssl_certificate_key in the enclosing server.
+# Restrict the backend listener to this trusted proxy.
+root /srv/healthykeep/frontend/web/dist;
+location /api/ {
+    # This root-owned, access-restricted file must contain exactly a
+    # proxy_set_header X-HealthyKeep-Tls directive whose value matches the
+    # backend HEALTHYKEEP_TLS_PROXY_TOKEN (at least 32 characters).
+    # Provision it securely outside the repository and keep it out of logs.
+    include /etc/healthykeep/nginx-tls-proof.conf;
+    proxy_pass http://127.0.0.1:8766;
+    proxy_http_version 1.1;
+    proxy_read_timeout 250s;
+    client_max_body_size 8m;
+}
+location ~ \.mjs$ { default_type application/javascript; try_files $uri =404; }
+location ~ \.wasm$ { default_type application/wasm; try_files $uri =404; }
+location / { try_files $uri $uri/ =404; }
