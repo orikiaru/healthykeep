@@ -1,10 +1,29 @@
 <view class="page">
-  <text class="brand">HealthyKeep</text>
+  <view class="row">
+    <text class="brand">HealthyKeep</text>
+    <button wx:if="{{member && (editing || changingPassword)}}" class="link" disabled="{{busy}}" bindtap="returnHome">返回主界面</button>
+    <button wx:elif="{{!member && registering}}" class="link" disabled="{{busy}}" bindtap="toggleRegister">返回登录</button>
+  </view>
   <block wx:if="{{!member}}">
-    <view class="title">打开家庭档案</view>
-    <text class="muted">输入档案管理员为你生成的成员访问码。</text>
-    <input password placeholder="成员访问码" value="{{token}}" bindinput="enterToken"/>
-    <button disabled="{{busy}}" bindtap="login">打开档案</button>
+    <view class="title">{{registering ? '注册账号' : '登录家庭档案'}}</view>
+    <text class="muted" wx:if="{{registering}}">注册后须等待管理员审核通过。</text>
+    <input placeholder="账号" value="{{username}}" bindinput="enterUsername"/>
+    <input password placeholder="密码" value="{{password}}" bindinput="enterPassword"/>
+    <radio-group wx:if="{{!registering}}" bindchange="changeRemember">
+      <label><radio disabled="{{busy}}" value="none" checked="{{remember === 'none'}}"/>不记住</label>
+      <label><radio disabled="{{busy}}" value="username" checked="{{remember === 'username'}}"/>只记账号</label>
+      <label><radio disabled="{{busy}}" value="password" checked="{{remember === 'password'}}"/>记住密码</label>
+    </radio-group>
+    <button wx:if="{{retrySession}}" disabled="{{busy}}" bindtap="retryRestoredSession">重试自动登录</button>
+    <button disabled="{{busy}}" bindtap="login">{{registering ? '提交注册' : '登录'}}</button>
+    <button wx:if="{{!registering}}" class="link" disabled="{{busy}}" bindtap="toggleRegister">注册账号</button>
+  </block>
+  <block wx:elif="{{changingPassword}}">
+    <view class="title">修改密码</view>
+    <input password placeholder="当前密码" value="{{currentPassword}}" bindinput="enterCurrentPassword"/>
+    <input password placeholder="新密码" value="{{newPassword}}" bindinput="enterNewPassword"/>
+    <button disabled="{{busy}}" bindtap="changePassword">保存新密码</button>
+    <button class="link" disabled="{{busy}}" bindtap="cancelPassword">取消</button>
   </block>
   <block wx:elif="{{editing}}">
     <view class="title">{{id ? '编辑报告' : '记一次体检'}}</view>
@@ -19,7 +38,8 @@
     <button class="link" disabled="{{busy}}" bindtap="cancel">取消</button>
   </block>
   <block wx:else>
-    <view class="row"><view class="title">{{member}}的档案</view><button class="link" bindtap="logout" disabled="{{busy}}">切换成员</button></view>
+    <view class="row"><view class="title">{{member}}的档案</view><button class="link" bindtap="logout" disabled="{{busy}}">退出</button></view>
+    <button class="link" bindtap="openPassword" disabled="{{busy}}">修改密码</button>
     <button bindtap="edit" disabled="{{busy}}">＋ 记一次体检</button>
     <view class="section">最近两次对比</view>
     <text class="muted" wx:if="{{reports.length<2}}">录入两个不同日期的报告后，这里会显示指标变化。</text>

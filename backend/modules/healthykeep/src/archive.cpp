@@ -2,14 +2,18 @@
 #include "app.h"
 #include "indicators.h"
 #include "model_service.h"
+#include "source_store.h"
 #include "oi_json.h"
 #include "oi_http_json.h"
 #include "oi_rpcdata_memberrow.h"
-#include "oi_rpcdata_reportrow.h"
-#include "oi_rpcdata_metricrow.h"
+#include "oi_rpcdata_accountrow.h"
+#include "oi_rpcdata_reportsourcerow.h"
+#include "oi_rpcdata_sourcefilerow.h"
 #include "oi_rpcdata_summaryrow.h"
 #include "oi_rpcdata_parsedreading.h"
+#include <algorithm>
 #include <cstdio>
+#include <set>
 
 ArchiveMgr& ArchiveMgr::Instance()
 {
@@ -37,28 +41,46 @@ OI::Coro::TaskResult<OI::Db::Result> ArchiveMgr::Query(std::string sSql, std::ve
 	OI::Db::Result stResult;
 	OI::Db::Error stError;
 	int32_t iCode = co_await m_pClient->Call(std::move(sSql), std::move(vParameters), stResult, stError);
+	CheckDb(iCode, stError);
+	co_return stResult;
+}
+
+void ArchiveMgr::CheckDb(int32_t iCode, const OI::Db::Error& stError)
+{
 	if (iCode != OI_OK)
 	{
 		std::fprintf(stderr, "MySQL query failed code=%d stage=%s native=%u\n", iCode, stError.sStage.c_str(), stError.iNativeCode);
 		throw RequestError(503, "档案库暂不可用");
 	}
-	co_return stResult;
 }
 
-OI::Coro::TaskResult<int32_t> ArchiveMgr::Transaction(OI::Db::Batch stBatch, int32_t iMismatch)
+OI::Coro::TaskResult<int32_t> ArchiveMgr::Transaction(OI::Db::Batch stBatch, int32_t iMismatch, std::string sMismatch, std::string sDuplicate)
+{
+	std::vector<OI::Db::Result> vResults;
+	co_return co_await Transaction(std::move(stBatch), vResults, iMismatch, std::move(sMismatch), std::move(sDuplicate));
+}
+
+OI::Coro::TaskResult<int32_t> ArchiveMgr::Transaction(OI::Db::Batch stBatch, std::vector<OI::Db::Result>& vResults, int32_t iMismatch, std::string sMismatch, std::string sDuplicate)
 {
 	OI::Db::Error stError;
-	std::vector<OI::Db::Result> vResults;
 	int32_t iCode = co_await m_pClient->Transaction(std::move(stBatch), vResults, stError);
 	if (iCode != OI_OK)
 	{
 		if (stError.sStage == "affected_rows")
 		{
-			throw RequestError(iMismatch, iMismatch == 429 ? "已达今日模型调用上限" : "报告版本已变更或无权操作");
+			if (sMismatch.empty())
+			{
+				sMismatch = iMismatch == 429 ? "已达今日模型调用上限" : "报告版本已变更或无权操作";
+			}
+			throw RequestError(iMismatch, sMismatch);
 		}
 		if (stError.iNativeCode == 1062)
 		{
-			throw RequestError(409, "该日期已有报告，请编辑原记录");
+			if (sDuplicate.empty())
+			{
+				sDuplicate = "该日期已有报告，请编辑原记录";
+			}
+			throw RequestError(409, sDuplicate);
 		}
 		std::fprintf(stderr, "MySQL transaction failed code=%d stage=%s native=%u\n", iCode, stError.sStage.c_str(), stError.iNativeCode);
 		throw RequestError(503, "档案事务失败");
@@ -66,141 +88,146 @@ OI::Coro::TaskResult<int32_t> ArchiveMgr::Transaction(OI::Db::Batch stBatch, int
 	co_return OI_OK;
 }
 
-OI::Coro::TaskResult<uint64_t> ArchiveMgr::Authenticate(const std::string& sAccessToken)
-{
-	RequestError::Check(sAccessToken.size() == 43, 401, "请用成员访问码登录");
-	std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(MemberCredential::Digest(sAccessToken))};
-	auto stResult = co_await Query("SELECT id,name,digest FROM members WHERE digest=?", std::move(vParameters));
-	RequestError::Check(!stResult.vRows.empty(), 401, "访问码无效");
-	OI::RpcData::MemberRow stMember;
-	RequestError::Check(stMember.FromDbMap(stResult.vRows[0].mCells), 503, "档案库数据错误");
-	co_return stMember.iId;
-}
-
-OI::Coro::TaskResult<std::string> ArchiveMgr::MemberName(uint64_t iMemberId)
-{
-	std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId)};
-	auto stResult = co_await Query("SELECT id,name,digest FROM members WHERE id=?", std::move(vParameters));
-	RequestError::Check(!stResult.vRows.empty(), 401, "访问码无效");
-	OI::RpcData::MemberRow stMember;
-	RequestError::Check(stMember.FromDbMap(stResult.vRows[0].mCells), 503, "档案库数据错误");
-	co_return stMember.sName;
-}
-
 OI::Coro::TaskResult<std::vector<OI::RpcData::ArchivedReport>> ArchiveMgr::History(uint64_t iMemberId)
 {
 	std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId)};
-	auto stResult = co_await Query("SELECT r.id,r.day,r.revision,m.report_id,m.pos,m.code,m.name,m.value,m.unit,m.`reference`,m.parsed FROM reports r JOIN report_metrics m ON m.report_id=r.id WHERE r.member=? ORDER BY r.day DESC,m.pos", std::move(vParameters));
+	auto stResult = co_await Query("SELECT r.id,r.day,r.revision,r.sex,m.report_id,m.pos,m.code,m.name,m.value,m.unit,m.`reference`,m.parsed,m.source_id,s.file_name,f.mime_type,f.has_thumbnail "
+	                               "FROM reports r JOIN report_metrics m ON m.report_id=r.id LEFT JOIN report_sources s ON s.id=m.source_id AND s.member=r.member "
+	                               "LEFT JOIN source_files f ON f.id=s.file_id AND f.member=r.member WHERE r.member=? ORDER BY r.day DESC,m.pos",
+	    std::move(vParameters));
+	co_await IndicatorCatalog::Instance().Refresh();
 	std::vector<OI::RpcData::ArchivedReport> vOutput;
 	uint64_t iLast = 0;
+	std::map<uint64_t, size_t> mSourcePositions;
 	for (const auto& stRow : stResult.vRows)
 	{
-		OI::RpcData::ReportRow stReport;
-		OI::RpcData::MetricRow stMetric;
-		RequestError::Check(stReport.FromDbMap(stRow.mCells) && stMetric.FromDbMap(stRow.mCells), 503, "档案库数据错误");
-		if (stReport.iId != iLast)
+		OI::RpcData::ArchivedMetric stMetric;
+		RequestError::Check(stMetric.FromDbMap(stRow.mCells), 503, "档案库数据错误");
+		if (stMetric.iReportId != iLast)
 		{
 			OI::RpcData::ArchivedReport stItem;
-			stItem.iId = stReport.iId;
-			stItem.sDay = stReport.sDay;
-			stItem.iRevision = stReport.iRevision;
+			RequestError::Check(stItem.FromDbMap(stRow.mCells), 503, "报告数据错误");
 			vOutput.push_back(std::move(stItem));
-			iLast = stReport.iId;
+			iLast = stMetric.iReportId;
+			mSourcePositions.clear();
 		}
-		OI::RpcData::ArchivedMetric stItem;
-		stItem.sCode = stMetric.sCode;
-		stItem.sName = stMetric.sName;
-		stItem.sValue = stMetric.sValue;
-		stItem.sUnit = stMetric.sUnit;
-		stItem.sReference = stMetric.sReference;
-		RequestError::Check(OI::Rpc::FromJsonText(stMetric.sParsed, stItem.stParsed), 503, "档案库数据错误");
-		vOutput.back().vMetrics.push_back(std::move(stItem));
+		if (stMetric.iSourceId)
+		{
+			auto& vSources = vOutput.back().vSources;
+			const auto [it, bNew] = mSourcePositions.emplace(stMetric.iSourceId, vSources.size());
+			if (bNew)
+			{
+				OI::RpcData::ReportSource stSource;
+				stSource.iId = stMetric.iSourceId;
+				OI::RpcData::ReportSourceRow stLink;
+				OI::RpcData::SourceFileRow stFile;
+				RequestError::Check(stLink.FromDbMap(stRow.mCells) && stFile.FromDbMap(stRow.mCells), 503, "来源数据错误");
+				stSource.sName = std::move(stLink.sFileName);
+				stSource.sMimeType = std::move(stFile.sMimeType);
+				stSource.bHasThumbnail = stFile.bHasThumbnail;
+				vSources.push_back(std::move(stSource));
+			}
+			++vSources[it->second].iMetricCount;
+		}
+		vOutput.back().vMetrics.push_back(std::move(stMetric));
+	}
+	for (auto& stReport : vOutput)
+	{
+		IndicatorCatalog::Instance().FilterReport(stReport, stReport.sSex);
+		std::set<uint64_t> vVisibleSources;
+		for (const auto& stMetric : stReport.vMetrics)
+		{
+			vVisibleSources.insert(stMetric.iSourceId);
+		}
+		std::erase_if(stReport.vSources, [vVisibleSources = std::move(vVisibleSources)](const auto& stSource)
+		{
+			return !vVisibleSources.contains(stSource.iId);
+		});
 	}
 	co_return vOutput;
 }
 
-OI::Coro::TaskResult<Json::Value> ArchiveMgr::GetArchive(uint64_t iMemberId)
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetArchive(uint64_t iMemberId, OI::RpcData::ArchiveResult& stResult)
 {
-	auto sName = co_await MemberName(iMemberId);
-	auto vHistory = co_await History(iMemberId);
-	Json::Value stResult;
-	stResult["member"] = sName;
-	OI::Rpc::ToJsonValue(stResult["providers"], ModelService::Providers());
-	OI::Rpc::ToJsonValue(stResult["reports"], vHistory);
-	stResult["comparison"] = Json::Value(Json::arrayValue);
-	if (vHistory.size() >= 2)
+	try
 	{
-		stResult["comparison"] = IndicatorCatalog::Instance().Compare(vHistory[0], &vHistory[1]);
+		std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId)};
+		auto stIdentity = co_await Query("SELECT m.id,m.name,a.is_admin FROM members m JOIN accounts a ON a.member_id=m.id WHERE m.id=? AND a.status='approved'", std::move(vParameters));
+		RequestError::Check(!stIdentity.vRows.empty(), 401, "账户不可用");
+		OI::RpcData::MemberRow stMember;
+		OI::RpcData::AccountRow stAccount;
+		RequestError::Check(stMember.FromDbMap(stIdentity.vRows[0].mCells) && stAccount.FromDbMap(stIdentity.vRows[0].mCells), 503, "账户数据错误");
+		co_await SourceStore::PurgeExpired();
+		auto vHistory = co_await History(iMemberId);
+		stResult.sMember = stMember.sName;
+		stResult.bIsAdmin = stAccount.bIsAdmin;
+		stResult.vProviders = ModelService::Providers();
+		stResult.vDocumentProviders = ModelService::DocumentProviders();
+		stResult.vComparison.clear();
+		if (vHistory.size() >= 2)
+		{
+			stResult.vComparison = IndicatorCatalog::Instance().Compare(vHistory[0], &vHistory[1]);
+		}
+		stResult.vReports = std::move(vHistory);
+		co_return ServiceStatus{};
 	}
-	co_return stResult;
+	catch (const std::exception& stError)
+	{
+		co_return ServiceStatus::FromException(stError);
+	}
 }
-
-OI::Coro::TaskResult<Json::Value> ArchiveMgr::GetReport(uint64_t iMemberId, uint64_t iReportId)
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetReport(uint64_t iMemberId, uint64_t iReportId, OI::RpcData::ReportResult& stResult)
 {
-	auto vHistory = co_await History(iMemberId);
-	for (size_t iIndex = 0; iIndex < vHistory.size(); ++iIndex)
+	try
 	{
-		if (vHistory[iIndex].iId != iReportId)
+		auto vHistory = co_await History(iMemberId);
+		for (size_t iIndex = 0; iIndex < vHistory.size(); ++iIndex)
 		{
-			continue;
+			if (vHistory[iIndex].iId != iReportId)
+			{
+				continue;
+			}
+			const OI::RpcData::ArchivedReport* pPrior = iIndex + 1 < vHistory.size() ? &vHistory[iIndex + 1] : nullptr;
+			stResult.sDay = vHistory[iIndex].sDay;
+			stResult.sSex = vHistory[iIndex].sSex;
+			if (pPrior)
+			{
+				stResult.sPreviousDay = pPrior->sDay;
+			}
+			else
+			{
+				stResult.sPreviousDay.clear();
+			}
+			stResult.vRows = IndicatorCatalog::Instance().Compare(vHistory[iIndex], pPrior);
+			co_return ServiceStatus{};
 		}
-		const OI::RpcData::ArchivedReport* pPrior = iIndex + 1 < vHistory.size() ? &vHistory[iIndex + 1] : nullptr;
-		Json::Value stResult;
-		stResult["day"] = vHistory[iIndex].sDay;
-		if (pPrior)
-		{
-			stResult["previousDay"] = pPrior->sDay;
-		}
-		else
-		{
-			stResult["previousDay"] = Json::Value();
-		}
-		stResult["rows"] = IndicatorCatalog::Instance().Compare(vHistory[iIndex], pPrior);
-		co_return stResult;
+		throw RequestError(404, "未找到报告");
 	}
-	throw RequestError(404, "未找到报告");
+	catch (const std::exception& stError)
+	{
+		co_return ServiceStatus::FromException(stError);
+	}
 }
-
-OI::Coro::TaskResult<Json::Value> ArchiveMgr::Save(uint64_t iMemberId, uint64_t iReportId, const OI::RpcData::ReportWrite& stReport)
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::Erase(uint64_t iMemberId, uint64_t iReportId, uint32_t iRevision, OI::RpcData::DeleteReportResult& stResult)
 {
-	RequestError::Check(ReportDate::Valid(stReport.sDay), 400, "请核对体检日期");
-	auto vRows = IndicatorCatalog::Instance().Parse(stReport.vMetrics);
-	OI::Db::Batch stBatch;
-	if (iReportId == 0)
+	try
 	{
-		stBatch.AddExpectAffected(1, "INSERT INTO reports(member,day,revision) VALUES(?,?,1)", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(stReport.sDay)});
-	}
-	else
-	{
-		RequestError::Check(stReport.iRevision > 0, 400, "缺少报告版本");
-		stBatch.AddExpectAffected(1, "UPDATE reports SET day=?,revision=revision+1 WHERE member=? AND id=? AND revision=?", {OI::Db::Parameter(stReport.sDay), OI::Db::Parameter(iMemberId), OI::Db::Parameter(iReportId), OI::Db::Parameter(stReport.iRevision)});
+		RequestError::Check(iRevision > 0, 400, "缺少报告版本");
+		OI::Db::Batch stBatch;
+		SourceStore::LockMember(stBatch, iMemberId);
+		stBatch.AddExpectAffected(1, "DELETE FROM reports WHERE member=? AND id=? AND revision=?", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(iReportId), OI::Db::Parameter(iRevision)});
 		stBatch.Add("DELETE FROM report_metrics WHERE report_id=?", {OI::Db::Parameter(iReportId)});
+		SourceStore::RemoveUnreferenced(stBatch, iMemberId);
+		stBatch.Add("DELETE FROM summaries WHERE member=?", {OI::Db::Parameter(iMemberId)});
+		co_await Transaction(std::move(stBatch));
+		stResult.bDeleted = true;
+		co_return ServiceStatus{};
 	}
-	uint32_t iPosition = 0;
-	for (const auto& stRow : vRows)
+	catch (const std::exception& stError)
 	{
-		std::string sParsed = OI::Rpc::ToJsonText(stRow.stParsed);
-		stBatch.AddExpectAffected(1, "INSERT INTO report_metrics(report_id,pos,code,name,value,unit,`reference`,parsed) SELECT id,?,?,?,?,?,?,? FROM reports WHERE member=? AND day=?", {OI::Db::Parameter(iPosition++), OI::Db::Parameter(stRow.sCode), OI::Db::Parameter(stRow.sName), OI::Db::Parameter(stRow.sValue), OI::Db::Parameter(stRow.sUnit), OI::Db::Parameter(stRow.sReference), OI::Db::Parameter(sParsed), OI::Db::Parameter(iMemberId), OI::Db::Parameter(stReport.sDay)});
+		co_return ServiceStatus::FromException(stError);
 	}
-	co_await Transaction(std::move(stBatch));
-	Json::Value stResult;
-	stResult["saved"] = true;
-	co_return stResult;
 }
-
-OI::Coro::TaskResult<Json::Value> ArchiveMgr::Erase(uint64_t iMemberId, uint64_t iReportId, uint32_t iRevision)
-{
-	RequestError::Check(iRevision > 0, 400, "缺少报告版本");
-	OI::Db::Batch stBatch;
-	stBatch.AddExpectAffected(1, "DELETE FROM reports WHERE member=? AND id=? AND revision=?", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(iReportId), OI::Db::Parameter(iRevision)});
-	stBatch.Add("DELETE FROM report_metrics WHERE report_id=?", {OI::Db::Parameter(iReportId)});
-	stBatch.Add("DELETE FROM summaries WHERE member=?", {OI::Db::Parameter(iMemberId)});
-	co_await Transaction(std::move(stBatch));
-	Json::Value stResult;
-	stResult["deleted"] = true;
-	co_return stResult;
-}
-
 OI::Coro::TaskResult<int32_t> ArchiveMgr::ReserveModel(uint64_t iMemberId, std::string sDay, bool bImporting)
 {
 	std::string sTable = bImporting ? "recognition_usage" : "`usage`";
@@ -220,20 +247,19 @@ OI::Coro::TaskResult<int32_t> ArchiveMgr::RefundModel(uint64_t iMemberId, std::s
 
 OI::Coro::TaskResult<std::string> ArchiveMgr::LoadSummary(uint64_t iMemberId, std::string sFingerprint)
 {
-	std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId), OI::Db::Parameter(sFingerprint)};
-	auto stResult = co_await Query("SELECT member,fingerprint,summary FROM summaries WHERE member=? AND fingerprint=?", std::move(vParameters));
-	if (stResult.vRows.empty())
+	OI::RpcData::SummaryRow stSummary(iMemberId, sFingerprint, {});
+	if (!(co_await Select(stSummary, &OI::RpcData::SummaryRow::sSummary)))
 	{
 		co_return std::string();
 	}
-	OI::RpcData::SummaryRow stSummary;
-	RequestError::Check(stSummary.FromDbMap(stResult.vRows[0].mCells), 503, "档案库数据错误");
 	co_return stSummary.sSummary;
 }
 
 OI::Coro::TaskResult<int32_t> ArchiveMgr::SaveSummary(uint64_t iMemberId, std::string sFingerprint, std::string sSummary)
 {
-	std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId), OI::Db::Parameter(sFingerprint), OI::Db::Parameter(sSummary)};
-	co_await Query("INSERT INTO summaries (member,fingerprint,summary) VALUES(?,?,?) ON DUPLICATE KEY UPDATE summary=VALUES(summary)", std::move(vParameters));
+	OI::RpcData::SummaryRow stRow(iMemberId, sFingerprint, sSummary);
+	OI::Db::Error stError;
+	const auto iCode = co_await m_pClient->Upsert(stRow, stError);
+	CheckDb(iCode, stError);
 	co_return OI_OK;
 }

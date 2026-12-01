@@ -6,9 +6,15 @@
 
 openidea 是只读依赖。业务模块的设计、生成和接入遵循上游 AGENTS.md 指向的开发文档与 module 示例，应用代码和生成产物放在 HealthyKeep 工程内。
 
+## 部署与回归基线
+
+HealthyKeep 服务只部署在 Linux，业务协程固定在单线程事件循环上调度。可让出执行权的任务都按单线程设计，包括耗时较长的任务。同步 MySQL 调用等会阻塞事件循环的步骤交给框架已有的分类阻塞池。
+
+服务端回归只在 Linux 上构建 `healthykeep` 并验证受影响的业务接口。档案服务的 HTTP 和 MySQL 回归入口是 `backend/tests/mysql-flow.mjs`。
+
 ## 应用代码约定
 
 - 手写 C++ 遵循上游命名、Allman 大括号和格式化规范；类、成员、参数和局部变量按上游规则命名，具体以其 AGENTS.md 和开发文档为准。
-- HTTP 按上游 WebServer 示例使用 `ServerManager::Register` 登记处理函数，包含 `oi_http_json.h` 并使用请求 `GetJson`、回复 `SetJson`。应用边界以 `.proto` 定义并生成的 rpcdata 对象传递，按需补充业务校验。
+- HTTP 按上游 WebServer 示例使用 `ServerManager::Register` 登记处理函数。请求体和成功响应在 `.proto` 中定义，handler 用 `GetJson` 读取请求，再调用业务方法。业务方法以最后一个输出参数填写生成的响应对象，返回 `ServiceStatus`，其中 `iCode` 为 0 表示成功，失败时给出 HTTP 状态码和 `sErrMsg`。handler 统一用 `Reply` 发送响应，由框架的 `SetJson` 序列化成功对象。
 - 生成器维护的骨架、清单和协议产物按上游模块文档区分可保留的业务文件和可再生成文件；修改协议或生成规则从源头改，再生成并核对结果，不手改生成的协议和清单。每个业务模块自有并维护可保留的 CMake、源文件和依赖；`oi_module_components.cmake` 由生成器维护。仓库根 CMake 沿用上游构建入口，按生成清单遍历模块并由 `oi_add_framework_programs` 处理共用运行库；`backend/CMakeLists.txt` 仅作兼容入口。手写业务代码留在本工程，不改只读的 openidea 子模块。
 - HTTP 成功响应使用既有 JSON 对象；错误使用标准 HTTP 状态码和 UTF-8 纯文本，客户端兼容旧版 JSON `error` 响应。

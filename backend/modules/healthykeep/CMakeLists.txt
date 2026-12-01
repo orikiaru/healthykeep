@@ -6,8 +6,12 @@ cmake_minimum_required(VERSION 2.6)
 #设置可执行程序依赖的源文件
 set(MODULE_SRCS 
         src/main.cpp
+        src/auth.cpp
         src/archive.cpp
+        src/source_store.cpp
         src/metrics.cpp
+        src/standards.cpp
+        src/report_write.cpp
         src/models.cpp
         src/support.cpp
     )
@@ -21,7 +25,7 @@ target_include_directories(healthykeep
 		inc
 )
 
-set(SINGLE_THREAD ${OI_IPC_SINGLE_THREAD})
+set(SINGLE_THREAD TRUE)
 
 #链接base,net,proto,timer,logger
 if(MSVC)

@@ -4,11 +4,10 @@
 #include "oi_rpcdata_parsedreading.h"
 #include <openssl/bn.h>
 #include <algorithm>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <regex>
-#include <set>
+#include <string_view>
+#include <tuple>
 
 IndicatorCatalog& IndicatorCatalog::Instance()
 {
@@ -16,42 +15,241 @@ IndicatorCatalog& IndicatorCatalog::Instance()
 	return stCatalog;
 }
 
-std::string IndicatorCatalog::Key(std::string sValue)
+std::string IndicatorCatalog::Key(const std::string& sValue)
 {
-	for (const auto& [sFrom, sTo] : std::initializer_list<std::pair<std::string, std::string>>{{"（", "("}, {"）", ")"}, {"Ⅰ", "I"}, {"Ⅱ", "II"}, {"²", "2"}, {"µ", "μ"}})
+	std::string sKey;
+	bool bSpace = false;
+	bool bPreviousHan = false;
+	const std::string_view sText(sValue);
+	for (size_t iStart = 0; iStart < sText.size();)
 	{
-		size_t iPosition = 0;
-		while ((iPosition = sValue.find(sFrom, iPosition)) != std::string::npos)
+		size_t iEnd = iStart + 1;
+		while (iEnd < sText.size() && (static_cast<unsigned char>(sText[iEnd]) & 0xc0) == 0x80)
 		{
-			sValue.replace(iPosition, sFrom.size(), sTo);
-			iPosition += sTo.size();
+			++iEnd;
+		}
+		auto sChar = sText.substr(iStart, iEnd - iStart);
+		iStart = iEnd;
+		uint32_t iCodePoint = static_cast<unsigned char>(sChar.front());
+		if (sChar.size() >= 2 && sChar.size() <= 4)
+		{
+			iCodePoint &= 0x7f >> sChar.size();
+			for (size_t iByte = 1; iByte < sChar.size(); ++iByte)
+			{
+				iCodePoint = (iCodePoint << 6) | (static_cast<unsigned char>(sChar[iByte]) & 0x3f);
+			}
+		}
+		if (iCodePoint == 0x3000 || iCodePoint == 0x00a0 || iCodePoint == ' ' || iCodePoint == '\t' || iCodePoint == '\r' || iCodePoint == '\n')
+		{
+			bSpace = !sKey.empty();
+			continue;
+		}
+		bool bHan = (iCodePoint >= 0x3400 && iCodePoint <= 0x4dbf) || (iCodePoint >= 0x4e00 && iCodePoint <= 0x9fff) ||
+		            (iCodePoint >= 0xf900 && iCodePoint <= 0xfaff) || (iCodePoint >= 0x20000 && iCodePoint <= 0x323af);
+		if (bSpace && !bPreviousHan && !bHan)
+		{
+			sKey += ' ';
+		}
+		bSpace = false;
+		bPreviousHan = bHan;
+		if (iCodePoint >= 0xff01 && iCodePoint <= 0xff5e)
+		{
+			iCodePoint -= 0xfee0;
+		}
+		if (iCodePoint < 0x80)
+		{
+			char iAscii = static_cast<char>(iCodePoint);
+			if (iAscii >= 'A' && iAscii <= 'Z')
+			{
+				iAscii += 'a' - 'A';
+			}
+			sKey += iAscii;
+		}
+		else if (sChar == "Ⅰ" || sChar == "Ⅱ")
+		{
+			sKey += sChar == "Ⅰ" ? "i" : "ii";
+		}
+		else if (sChar == "²")
+		{
+			sKey += '2';
+		}
+		else if (sChar == "µ")
+		{
+			sKey += "μ";
+		}
+		else
+		{
+			sKey += sChar;
 		}
 	}
-	for (char& iCharacter : sValue)
-	{
-		if (iCharacter >= 'A' && iCharacter <= 'Z')
-		{
-			iCharacter += 32;
-		}
-	}
-	return ReportText::Trim(sValue);
+	return sKey;
 }
 
-void IndicatorCatalog::Init()
+std::string IndicatorCatalog::ReportSex(const std::string& sSex)
 {
-	std::ifstream stFile(ServiceSettings::Environment("HEALTHYKEEP_RULES", "backend/deploy/config/indicators.json"), std::ios::binary);
-	std::string sText{std::istreambuf_iterator<char>(stFile), {}};
-	std::vector<OI::RpcData::IndicatorRule> vRules;
-	RequestError::Check(stFile.is_open() && OI::Rpc::FromJsonText(sText, vRules), 500, "指标规则加载失败");
-	m_mRules.clear();
-	m_mAliases.clear();
-	for (const auto& stRule : vRules)
+	RequestError::Check(sSex.empty() || sSex == "unknown" || sSex == "male" || sSex == "female", 400, "体检人性别无效");
+	return sSex.empty() ? "unknown" : sSex;
+}
+
+std::string IndicatorCatalog::SexScope(const std::string& sScope)
+{
+	RequestError::Check(sScope.empty() || sScope == "all" || sScope == "male" || sScope == "female", 400, "指标适用性别无效");
+	return sScope.empty() ? "all" : sScope;
+}
+
+std::set<std::string> IndicatorCatalog::Candidates(const std::string& sName) const
+{
+	auto it = m_mAliases.find(sName);
+	if (it != m_mAliases.end())
 	{
-		m_mRules[stRule.sCode] = stRule;
-		m_mAliases[Key(stRule.sName)] = stRule.sCode;
-		for (const auto& sAlias : stRule.vAliases)
+		return it->second;
+	}
+	// 只去除检查项目的通用后缀，保留样本、侧别和时点。
+	for (const std::string sSuffix : {"测定", "检测"})
+	{
+		if (sName.ends_with(sSuffix))
 		{
-			m_mAliases[Key(sAlias)] = stRule.sCode;
+			it = m_mAliases.find(ReportText::Trim(sName.substr(0, sName.size() - sSuffix.size())));
+			if (it != m_mAliases.end())
+			{
+				return it->second;
+			}
+		}
+	}
+	// 括号内外指向相同的一组候选时，接受“名称（缩写）”。
+	auto iOpen = sName.find('(');
+	if (iOpen != std::string::npos && sName.ends_with(')'))
+	{
+		auto itName = m_mAliases.find(ReportText::Trim(sName.substr(0, iOpen)));
+		auto itLabel = m_mAliases.find(ReportText::Trim(sName.substr(iOpen + 1, sName.size() - iOpen - 2)));
+		if (itName != m_mAliases.end() && itLabel != m_mAliases.end() && itName->second == itLabel->second)
+		{
+			return itName->second;
+		}
+	}
+	return {};
+}
+
+bool IndicatorCatalog::VisibleMetric(const OI::RpcData::ArchivedMetric& stMetric, const std::string& sSex) const
+{
+	const auto vCandidates = Candidates(Key(stMetric.sName));
+	if (vCandidates.empty())
+	{
+		return true;
+	}
+	for (const auto& sCode : vCandidates)
+	{
+		const auto& sScope = m_mRules.at(sCode).sSexScope;
+		if (sScope == "all" || sScope == sSex)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void IndicatorCatalog::FilterReport(OI::RpcData::ArchivedReport& stReport, const std::string& sSex) const
+{
+	stReport.sVisibilityVersion = VisibilityVersion(stReport.vMetrics, sSex);
+	std::erase_if(stReport.vMetrics, [this, &sSex](const auto& stMetric)
+	{
+		return !VisibleMetric(stMetric, sSex);
+	});
+	MatchReport(stReport.vMetrics, stReport.iId, sSex);
+	for (auto& stMetric : stReport.vMetrics)
+	{
+		stMetric.bSexRestricted = !CommonMetric(stMetric);
+	}
+}
+
+std::string IndicatorCatalog::VisibilityVersion(const std::vector<OI::RpcData::ArchivedMetric>& vMetrics, const std::string& sSex) const
+{
+	std::vector<std::vector<std::string>> vFacts{{sSex}};
+	for (const auto& stMetric : vMetrics)
+	{
+		auto& vRow = vFacts.emplace_back();
+		vRow.push_back(stMetric.sName);
+		for (const auto& sCode : Candidates(Key(stMetric.sName)))
+		{
+			vRow.push_back(sCode);
+			vRow.push_back(m_mRules.at(sCode).sSexScope);
+		}
+	}
+	return MemberCredential::Digest(OI::Rpc::ToJsonText(vFacts));
+}
+
+bool IndicatorCatalog::CommonMetric(const OI::RpcData::ArchivedMetric& stMetric) const
+{
+	auto it = m_mRules.find(stMetric.sCode);
+	if (it != m_mRules.end())
+	{
+		return it->second.sSexScope == "all";
+	}
+	for (const auto& sCode : Candidates(Key(stMetric.sName)))
+	{
+		if (m_mRules.at(sCode).sSexScope != "all")
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void IndicatorCatalog::MatchReport(std::vector<OI::RpcData::ArchivedMetric>& vMetrics, uint64_t iReportId, const std::string& sSex) const
+{
+	std::map<std::string, size_t> mCodeCounts;
+	std::map<std::string, size_t> mMeasuredCounts;
+	std::map<std::string, std::vector<size_t>> mNamePositions;
+	for (size_t iIndex = 0; iIndex < vMetrics.size(); ++iIndex)
+	{
+		auto& stRow = vMetrics[iIndex];
+		auto sName = Key(stRow.sName);
+		auto vCandidates = Candidates(sName);
+		if (!sSex.empty())
+		{
+			std::erase_if(vCandidates, [this, &sSex](const auto& sCode)
+			{
+				const auto& sScope = m_mRules.at(sCode).sSexScope;
+				return sScope != "all" && sScope != sSex;
+			});
+		}
+		stRow.sCode = vCandidates.size() == 1 ? *vCandidates.begin() : "";
+		++mCodeCounts[stRow.sCode];
+		if (!stRow.sValue.empty())
+		{
+			++mMeasuredCounts[stRow.sCode];
+		}
+		mNamePositions[sName].push_back(iIndex);
+	}
+	for (auto& [sName, vPositions] : mNamePositions)
+	{
+		if (vPositions.size() == 1)
+		{
+			auto& stRow = vMetrics[vPositions.front()];
+			// 留空的别名不影响该标准唯一实测值的跨期对照。
+			size_t iCount = stRow.sValue.empty() ? mCodeCounts.at(stRow.sCode) : mMeasuredCounts.at(stRow.sCode);
+			if (stRow.sCode.empty() || iCount > 1)
+			{
+				stRow.sCode = "raw/" + sName;
+			}
+			continue;
+		}
+		if (iReportId == 0)
+		{
+			// 同份草稿多次转录可能换行序。按原始观察排序，保证相同的一组原值可以逐项核对。
+			std::sort(vPositions.begin(), vPositions.end(), [&vMetrics](size_t iLeft, size_t iRight)
+			{
+				const auto& stLeft = vMetrics[iLeft];
+				const auto& stRight = vMetrics[iRight];
+				return std::tie(stLeft.sName, stLeft.sValue, stLeft.sUnit, stLeft.sReference) < std::tie(stRight.sName, stRight.sValue, stRight.sUnit, stRight.sReference);
+			});
+		}
+		for (size_t iRank = 0; iRank < vPositions.size(); ++iRank)
+		{
+			// 已归档的同名多行不能跨年盲配，以报告和原行号隔离。
+			const auto iIndex = vPositions[iRank];
+			const auto iPosition = iReportId == 0 ? iRank : iIndex;
+			vMetrics[iIndex].sCode = "row/" + std::to_string(iReportId) + "/" + std::to_string(iPosition) + "/" + sName;
 		}
 	}
 }
@@ -62,7 +260,11 @@ OI::RpcData::ParsedReading IndicatorCatalog::ParseReading(const std::string& sVa
 	static const std::regex stPressure(R"(^\s*([0-9]{2,3})\s*/\s*([0-9]{2,3})\s*$)");
 	std::smatch stMatch;
 	OI::RpcData::ParsedReading stReading;
-	if (std::regex_match(sValue, stMatch, stNumeric))
+	if (sValue.empty())
+	{
+		stReading.sKind = "missing";
+	}
+	else if (std::regex_match(sValue, stMatch, stNumeric))
 	{
 		stReading.sKind = stMatch[1].length() ? "bound" : "number";
 		stReading.sOperator = stMatch[1].str();
@@ -81,37 +283,39 @@ OI::RpcData::ParsedReading IndicatorCatalog::ParseReading(const std::string& sVa
 	return stReading;
 }
 
+OI::RpcData::ArchivedMetric IndicatorCatalog::ParseMetric(const OI::RpcData::ReportMetric& stMetric, bool bAllowEmptyValue)
+{
+	OI::RpcData::ArchivedMetric stRow;
+	stRow.sName = ReportText::Trim(stMetric.sName);
+	stRow.sValue = ReportText::Trim(stMetric.sValue);
+	stRow.sUnit = ReportText::Trim(stMetric.sUnit);
+	stRow.sReference = ReportText::Trim(stMetric.sReference);
+	for (const auto* pField : {&stRow.sName, &stRow.sValue, &stRow.sUnit, &stRow.sReference})
+	{
+		auto iLength = std::count_if(pField->begin(), pField->end(), [](unsigned char iCharacter)
+		{
+			return (iCharacter & 0xc0) != 0x80;
+		});
+		RequestError::Check(iLength <= 80 && pField->find('\0') == std::string::npos, 400, "指标内容过长或无效");
+	}
+	if (Key(stRow.sValue).empty())
+	{
+		stRow.sValue.clear();
+	}
+	RequestError::Check(!Key(stRow.sName).empty() && (bAllowEmptyValue || !stRow.sValue.empty()), 400, "请填写指标名称与原值");
+	stRow.stParsed = ParseReading(stRow.sValue);
+	return stRow;
+}
+
 std::vector<OI::RpcData::ArchivedMetric> IndicatorCatalog::Parse(const std::vector<OI::RpcData::ReportMetric>& vMetrics) const
 {
 	RequestError::Check(!vMetrics.empty() && vMetrics.size() <= 250, 400, "每份报告可录入 1 至 250 项指标");
 	std::vector<OI::RpcData::ArchivedMetric> vResult;
-	std::set<std::string> vSeen;
-	for (const auto& stInput : vMetrics)
+	for (const auto& stMetric : vMetrics)
 	{
-		OI::RpcData::ReportMetric stMetric = stInput;
-		for (std::string* pField : {&stMetric.sName, &stMetric.sValue, &stMetric.sUnit, &stMetric.sReference})
-		{
-			*pField = ReportText::Trim(*pField);
-			auto iLength = std::count_if(pField->begin(), pField->end(), [](unsigned char iCharacter)
-			{
-				return (iCharacter & 0xc0) != 0x80;
-			});
-			RequestError::Check(iLength <= 80 && pField->find('\0') == std::string::npos, 400, "指标内容过长或无效");
-		}
-		std::string sName = Key(stMetric.sName);
-		RequestError::Check(!sName.empty() && !stMetric.sValue.empty(), 400, "请填写指标名称与原值");
-		auto it = m_mAliases.find(sName);
-		std::string sCode = it == m_mAliases.end() ? "raw/" + sName : it->second;
-		RequestError::Check(vSeen.insert(sCode).second, 400, "指标重名，请补充部位或合并");
-		OI::RpcData::ArchivedMetric stRow;
-		stRow.sCode = sCode;
-		stRow.sName = stMetric.sName;
-		stRow.sValue = stMetric.sValue;
-		stRow.sUnit = stMetric.sUnit;
-		stRow.sReference = stMetric.sReference;
-		stRow.stParsed = ParseReading(stMetric.sValue);
-		vResult.push_back(std::move(stRow));
+		vResult.push_back(ParseMetric(stMetric));
 	}
+	MatchReport(vResult, 0);
 	return vResult;
 }
 
@@ -175,22 +379,13 @@ std::string IndicatorCatalog::Flag(const OI::RpcData::ArchivedMetric* pRow)
 	static const std::regex stRange(sNumber + "\\s*(?:-|~|～|–|—|至)\\s*" + sNumber);
 	static const std::regex stLimit("(<=|>=|<|>|≤|≥)\\s*" + sNumber);
 	std::smatch stMatch;
-	auto fnCompare = [](const std::string& sLeft, const std::string& sRight)
+	if (std::regex_match(sReference, stMatch, stRange) && CompareNumbers(stMatch[1], stMatch[2]) <= 0)
 	{
-		auto sDifference = Difference(sRight, sLeft);
-		if (sDifference[0] == '-')
-		{
-			return -1;
-		}
-		return sDifference.find_first_of("123456789") != std::string::npos ? 1 : 0;
-	};
-	if (std::regex_match(sReference, stMatch, stRange) && fnCompare(stMatch[1], stMatch[2]) <= 0)
-	{
-		if (fnCompare(sValue, stMatch[1]) < 0)
+		if (CompareNumbers(sValue, stMatch[1]) < 0)
 		{
 			return "↓";
 		}
-		if (fnCompare(sValue, stMatch[2]) > 0)
+		if (CompareNumbers(sValue, stMatch[2]) > 0)
 		{
 			return "↑";
 		}
@@ -198,7 +393,7 @@ std::string IndicatorCatalog::Flag(const OI::RpcData::ArchivedMetric* pRow)
 	}
 	if (std::regex_match(sReference, stMatch, stLimit))
 	{
-		int iDifference = fnCompare(sValue, stMatch[2]);
+		int iDifference = CompareNumbers(sValue, stMatch[2]);
 		std::string sOperator = stMatch[1];
 		if (sOperator == "<" || sOperator == "<=" || sOperator == "≤")
 		{
@@ -209,7 +404,59 @@ std::string IndicatorCatalog::Flag(const OI::RpcData::ArchivedMetric* pRow)
 	return "";
 }
 
-Json::Value IndicatorCatalog::Compare(const OI::RpcData::ArchivedReport& stRecent, const OI::RpcData::ArchivedReport* pPrior) const
+int IndicatorCatalog::CompareNumbers(const std::string& sLeft, const std::string& sRight)
+{
+	auto sDifference = Difference(sRight, sLeft);
+	if (sDifference[0] == '-')
+	{
+		return -1;
+	}
+	return sDifference.find_first_of("123456789") != std::string::npos ? 1 : 0;
+}
+
+bool IndicatorCatalog::SameReading(const OI::RpcData::ArchivedMetric& stLeft, const OI::RpcData::ArchivedMetric& stRight)
+{
+	if (ReportText::Trim(stLeft.sValue) == ReportText::Trim(stRight.sValue))
+	{
+		return true;
+	}
+	const auto& stFirst = stLeft.stParsed;
+	const auto& stSecond = stRight.stParsed;
+	if (stFirst.sKind != stSecond.sKind)
+	{
+		return false;
+	}
+	if (stFirst.sKind == "pair")
+	{
+		return CompareNumbers(stFirst.sSystolic, stSecond.sSystolic) == 0 && CompareNumbers(stFirst.sDiastolic, stSecond.sDiastolic) == 0;
+	}
+	if (stFirst.sKind == "bound")
+	{
+		const auto fnOperator = [](std::string_view sOperator) -> std::string_view
+		{
+			if (sOperator == "≤")
+			{
+				return "<=";
+			}
+			if (sOperator == "≥")
+			{
+				return ">=";
+			}
+			return sOperator;
+		};
+		if (fnOperator(stFirst.sOperator) != fnOperator(stSecond.sOperator))
+		{
+			return false;
+		}
+	}
+	if (stFirst.sKind == "number" || stFirst.sKind == "bound")
+	{
+		return CompareNumbers(stFirst.sNumber, stSecond.sNumber) == 0;
+	}
+	return false;
+}
+
+std::vector<OI::RpcData::MetricComparison> IndicatorCatalog::Compare(const OI::RpcData::ArchivedReport& stRecent, const OI::RpcData::ArchivedReport* pPrior) const
 {
 	std::map<std::string, const OI::RpcData::ArchivedMetric*> mOld;
 	std::map<std::string, const OI::RpcData::ArchivedMetric*> mCurrent;
@@ -223,6 +470,10 @@ Json::Value IndicatorCatalog::Compare(const OI::RpcData::ArchivedReport& stRecen
 	{
 		for (const auto& stRow : pPrior->vMetrics)
 		{
+			if (pPrior->sSex != stRecent.sSex && !CommonMetric(stRow))
+			{
+				continue;
+			}
 			mOld[stRow.sCode] = &stRow;
 			if (!mCurrent.count(stRow.sCode))
 			{
@@ -230,41 +481,46 @@ Json::Value IndicatorCatalog::Compare(const OI::RpcData::ArchivedReport& stRecen
 			}
 		}
 	}
-	Json::Value stResult(Json::arrayValue);
+	std::vector<OI::RpcData::MetricComparison> vResults;
+	vResults.reserve(vOrder.size());
 	for (const auto& sCode : vOrder)
 	{
 		const auto* pOld = mOld[sCode];
 		const auto* pCurrent = mCurrent[sCode];
 		auto it = m_mRules.find(sCode);
-		Json::Value stComparison;
+		OI::RpcData::MetricComparison stComparison;
 		if (it == m_mRules.end())
 		{
-			stComparison["name"] = pCurrent ? pCurrent->sName : pOld->sName;
-			stComparison["section"] = "其他检查";
+			stComparison.sName = pCurrent ? pCurrent->sName : pOld->sName;
+			stComparison.sSection = "其他检查";
 		}
 		else
 		{
-			stComparison["name"] = it->second.sName;
-			stComparison["section"] = it->second.sSection;
+			stComparison.sName = it->second.sName;
+			stComparison.sSection = it->second.sGroup;
+			stComparison.sPolicy = it->second.sPolicy;
 		}
-		stComparison["current"] = Json::Value();
-		stComparison["previous"] = Json::Value();
 		if (pCurrent)
 		{
-			pCurrent->ToJson(stComparison["current"]);
+			stComparison.stCurrent = *pCurrent;
 		}
 		if (pOld)
 		{
-			pOld->ToJson(stComparison["previous"]);
+			stComparison.stPrevious = *pOld;
 		}
-		stComparison["flag"] = Flag(pCurrent);
-		stComparison["delta"] = Json::Value();
-		std::string sNote;
-		if (!pOld)
+		stComparison.sFlag = Flag(pCurrent);
+		auto& sNote = stComparison.sNote;
+		const bool bOldValue = pOld && !pOld->sValue.empty();
+		const bool bCurrentValue = pCurrent && !pCurrent->sValue.empty();
+		if (!bOldValue && !bCurrentValue)
 		{
-			sNote = "首次记录";
+			sNote = "待补录";
 		}
-		else if (!pCurrent)
+		else if (!bOldValue)
+		{
+			sNote = pPrior ? "上次报告未记录" : "首次记录";
+		}
+		else if (!bCurrentValue)
 		{
 			sNote = "本次未检";
 		}
@@ -298,7 +554,7 @@ Json::Value IndicatorCatalog::Compare(const OI::RpcData::ArchivedReport& stRecen
 				if (stOldReading.sKind == "pair" && stCurrentReading.sKind == "pair")
 				{
 					sNote = "收缩压 " + Difference(stOldReading.sSystolic, stCurrentReading.sSystolic) +
-					        "，舒张压 " + Difference(stOldReading.sDiastolic, stCurrentReading.sDiastolic) + " mmHg";
+					        "，舒张压 " + Difference(stOldReading.sDiastolic, stCurrentReading.sDiastolic) + " " + pCurrent->sUnit;
 				}
 				else
 				{
@@ -312,7 +568,7 @@ Json::Value IndicatorCatalog::Compare(const OI::RpcData::ArchivedReport& stRecen
 			else
 			{
 				std::string sDifference = Difference(stOldReading.sNumber, stCurrentReading.sNumber);
-				stComparison["delta"] = sDifference;
+				stComparison.sDelta = sDifference;
 				if (sDifference.find_first_of("123456789") == std::string::npos)
 				{
 					sNote = "持平";
@@ -327,8 +583,33 @@ Json::Value IndicatorCatalog::Compare(const OI::RpcData::ArchivedReport& stRecen
 				}
 			}
 		}
-		stComparison["note"] = sNote;
-		stResult.append(stComparison);
+		vResults.push_back(std::move(stComparison));
 	}
-	return stResult;
+	return vResults;
+}
+
+void IndicatorCatalog::NormalizeComparisonNulls(Json::Value& stRows)
+{
+	for (auto& stRow : stRows)
+	{
+		for (const auto* pField : {"current", "previous"})
+		{
+			if (stRow[pField]["code"].asString().empty())
+			{
+				stRow[pField] = Json::Value();
+			}
+		}
+		if (stRow["delta"].asString().empty())
+		{
+			stRow["delta"] = Json::Value();
+		}
+	}
+}
+
+Json::Value IndicatorCatalog::ComparisonJson(const std::vector<OI::RpcData::MetricComparison>& vRows)
+{
+	Json::Value stRows;
+	OI::Rpc::ToJsonValue(stRows, vRows);
+	NormalizeComparisonNulls(stRows);
+	return stRows;
 }

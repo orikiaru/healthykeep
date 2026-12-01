@@ -1,11 +1,12 @@
--- oi-mysql-history-v1 [{"columns":[{"name":"id","sql":"BIGINT UNSIGNED","seq":0,"type":"uint64_t","json":false,"auto":true},{"name":"member","sql":"BIGINT UNSIGNED","seq":1,"type":"uint64_t","json":false,"auto":false},{"name":"day","sql":"CHAR(10)","seq":2,"type":"std::string","json":false,"auto":false},{"name":"revision","sql":"INT UNSIGNED","seq":3,"type":"uint32_t","json":false,"auto":false}],"primary":["id"],"indexes":{"uq_member_day":{"unique":true,"columns":["member","day"]}}}]
--- oi-mysql-sha256 c196989ca78636d263e029126aca3b38b5899d25bfec60328b870e36ffc0f1ed
+-- oi-mysql-history-v1 [{"columns":[{"name":"id","sql":"BIGINT UNSIGNED","seq":0,"type":"uint64_t","json":false,"auto":true},{"name":"day","sql":"CHAR(10)","seq":1,"type":"std::string","json":false,"auto":false},{"name":"revision","sql":"INT UNSIGNED","seq":2,"type":"uint32_t","json":false,"auto":false},{"name":"sex","sql":"VARCHAR(8)","seq":5,"type":"std::string","json":false,"auto":false},{"name":"member","sql":"BIGINT UNSIGNED","seq":7,"type":"uint64_t","json":false,"auto":false}],"primary":["id"],"indexes":{"uq_member_day":{"unique":true,"columns":["member","day"]}}}]
+-- oi-mysql-sha256 8b11df5d41196060c45eebaa68ee7777b69e5882cca7bd90d214757c72e579b3
 -- Import into the target database with mysql. Keep this file under version control.
 CREATE TABLE IF NOT EXISTS `reports` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `member` BIGINT UNSIGNED NOT NULL,
     `day` CHAR(10) NOT NULL,
     `revision` INT UNSIGNED NOT NULL,
+    `sex` VARCHAR(8) NOT NULL,
+    `member` BIGINT UNSIGNED NOT NULL,
     PRIMARY KEY (`id`),
     UNIQUE INDEX `uq_member_day` (`member`, `day`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -15,9 +16,10 @@ DROP TEMPORARY TABLE IF EXISTS _oi_expected_columns;
 CREATE TEMPORARY TABLE _oi_expected_columns (name VARBINARY(64) PRIMARY KEY, sql_type VARCHAR(64), auto_id BOOL);
 INSERT INTO _oi_expected_columns VALUES
     ('id', 'bigint unsigned', 1),
-    ('member', 'bigint unsigned', 0),
     ('day', 'char(10)', 0),
-    ('revision', 'int unsigned', 0);
+    ('revision', 'int unsigned', 0),
+    ('sex', 'varchar(8)', 0),
+    ('member', 'bigint unsigned', 0);
 SET @oi_error = (SELECT CONCAT('column ', c.COLUMN_NAME, ' differs from protocol')
     FROM information_schema.COLUMNS c LEFT JOIN _oi_expected_columns e ON e.name = BINARY c.COLUMN_NAME
     WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME = 'reports'
@@ -42,13 +44,15 @@ DROP TEMPORARY TABLE _oi_migration_guard;
 
 -- Accumulate missing columns and indexes across versions, then apply one atomic InnoDB ALTER.
 SET @oi_changes = NULL;
--- v1: columns [id, member, day, revision], indexes [uq_member_day]
-SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reports' AND COLUMN_NAME = 'member'),
-    @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `member` BIGINT UNSIGNED NOT NULL AFTER `id`'));
+-- v1: columns [id, day, revision, sex, member], indexes [uq_member_day]
 SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reports' AND COLUMN_NAME = 'day'),
-    @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `day` CHAR(10) NOT NULL AFTER `member`'));
+    @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `day` CHAR(10) NOT NULL AFTER `id`'));
 SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reports' AND COLUMN_NAME = 'revision'),
     @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `revision` INT UNSIGNED NOT NULL AFTER `day`'));
+SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reports' AND COLUMN_NAME = 'sex'),
+    @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `sex` VARCHAR(8) NOT NULL AFTER `revision`'));
+SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reports' AND COLUMN_NAME = 'member'),
+    @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `member` BIGINT UNSIGNED NOT NULL AFTER `sex`'));
 SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reports' AND INDEX_NAME = 'uq_member_day'),
     @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD UNIQUE INDEX `uq_member_day` (`member`, `day`)'));
 SET @oi_sql = IF(@oi_error IS NULL AND @oi_changes IS NOT NULL,

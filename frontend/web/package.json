@@ -15,6 +15,7 @@
     "@tesseract.js-data/chi_sim": "1.0.0",
     "@tesseract.js-data/eng": "1.0.0",
     "@vitejs/plugin-vue": "^6.0.11",
+    "pdf-lib": "1.17.1",
     "pdfjs-dist": "4.10.38",
     "tesseract.js": "6.0.1",
     "vite": "^7.3.8",

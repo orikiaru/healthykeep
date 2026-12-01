@@ -1,17 +1,21 @@
-// Use two disposable members in an isolated test database.
+// Run against an isolated service. The private fixture names an approved test administrator.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {readFileSync} from 'node:fs';
+import {randomBytes} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 
-const {alice, bob} = JSON.parse(readFileSync(process.argv[2], 'utf8').replace(/^\uFEFF/, ''));
+const adminCredentials = JSON.parse(readFileSync(process.argv[2], 'utf8').replace(/^\uFEFF/, ''));
 const base = 'http://127.0.0.1:' + (process.env.TEST_HTTP_PORT || '18766');
+const promptConfig = JSON.parse(readFileSync(process.env.HEALTHYKEEP_PROMPTS || new URL('../deploy/config/model-prompts.json', import.meta.url), 'utf8'));
+const prompts = Object.fromEntries(Object.entries(promptConfig).filter(([, lines]) => Array.isArray(lines)).map(([key, lines]) => [key, lines.join('\n')]));
 async function api(token, method, path, body, status=200) {
   const response = await fetch(base + '/api/' + path, {
-    method, headers: {Authorization:'Bearer ' + token, 'Content-Type':'application/json'},
+    method, headers: {...(token && {Authorization:'Bearer ' + token}), 'Content-Type':'application/json'},
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   const text = await response.text();
-  assert.equal(response.status, status, method + ' ' + path + ' ' + text);
+  assert.equal(response.status, status, method + ' ' + path + ' returned ' + response.status);
   const contentType = response.headers.get('content-type') || '';
   if (!response.ok) {
     assert.match(contentType, /^text\/plain\s*;\s*charset=utf-8$/i);
@@ -23,15 +27,49 @@ async function api(token, method, path, body, status=200) {
   assert.ok(result !== null && typeof result === 'object' && !Array.isArray(result));
   return result;
 }
+const signIn = (credentials, expected = 200) => api('', 'POST', 'auth/token', credentials, expected);
+const password = () => randomBytes(24).toString('base64url');
+const testId = randomBytes(6).toString('hex');
+const admin = await signIn(adminCredentials);
+assert.deepEqual(Object.keys(admin).sort(), ['admin', 'token']);
+assert.equal(admin.admin, true);
+assert.equal((await api(admin.token, 'GET', 'archive')).admin, true);
+const newMember = async name => {
+  const credentials = {username: name + testId, password: password()};
+  const registered = await api('', 'POST', 'auth/register', credentials);
+  assert.equal(registered.status, 'pending');
+  assert.equal(registered.token, undefined);
+  await signIn(credentials, 403);
+  await signIn({...credentials, password: password()}, 401);
+  await api('', 'POST', 'auth/register', credentials, 409);
+  const {accounts} = await api(admin.token, 'GET', 'admin/accounts');
+  const account = accounts.find(row => row.username === credentials.username);
+  assert.deepEqual(Object.keys(account).sort(), ['id', 'status', 'username']);
+  assert.equal(account.status, 'pending');
+  const review = status => api(admin.token, 'POST', 'admin/review', {id: account.id, status});
+  assert.deepEqual(await review('rejected'), {status:'rejected'});
+  await signIn(credentials, 403);
+  assert.deepEqual(await review('approved'), {status:'approved'});
+  const session = await signIn(credentials);
+  assert.equal(session.admin, false);
+  return {credentials, session, review, id:account.id};
+};
+const aliceAccount = await newMember('alice');
+const bobAccount = await newMember('bob');
+const alice = aliceAccount.session.token;
+const bob = bobAccount.session.token;
+await api(alice,'GET','admin/accounts',undefined,403);
+await api(bob,'POST','admin/review',{id:aliceAccount.id,status:'rejected'},403);
+await api('', 'GET', 'archive', undefined, 401);
 const metric = value => ({name:'体重',value,unit:'kg',reference:'50~70'});
 const report = (day,value) => ({day,metrics:[metric(value)]});
 const get = token => api(token,'GET','archive');
 assert.equal((await get(alice)).reports.length,0,'use an empty test archive');
-assert.match(await api('invalid','GET','archive',undefined,401), /访问码/);
+await api('invalid','GET','archive',undefined,401);
 assert.match(await api(alice,'GET','report?id=2x',undefined,400), /报告编号/);
 assert.match(await api(alice,'POST','reports',{day:'2024-01-01',metrics:'wrong type'},400), /格式/);
 assert.match(await api(alice,'POST','summary',{provider:'DeepSeek',consent:1},400), /格式/);
-assert.deepEqual(await api(alice,'POST','reports',report('2024-01-01','60')), {saved:true});
+assert.deepEqual(await api(alice,'POST','reports',report('2024-01-01','60')), {saved:true,added:1,updated:0,ignored:0});
 await api(alice,'POST','reports',report('2025-01-01','62'));
 await api(alice,'POST','reports',report('2025-01-01','99'),409);
 const archive = await get(alice);
@@ -58,16 +96,264 @@ assert.equal((await get(alice)).comparison[0].delta,'+1');
 
 let calls=0;
 let allDisagree=false;
+let trendRequests = 0;
+const fitKeyword = '称量原值' + testId;
+let suggestionCalls = 0;
+let reorderedPasses = 0;
+let documentFixture;
+let documentCalls = 0;
+function samplePdf(padding = 0) {
+  let source = '%PDF-1.4\n';
+  const offsets = [0];
+  for (const body of ['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Count 1 /Kids [3 0 R] >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>']) {
+    offsets.push(source.length);
+    source += (offsets.length - 1) + ' 0 obj\n' + body + '\nendobj\n';
+  }
+  source += ' '.repeat(padding);
+  const xrefOffset = source.length;
+  source += 'xref\n0 4\n0000000000 65535 f \n' + offsets.slice(1).map(offset => String(offset).padStart(10,'0') + ' 00000 n \n').join('');
+  return Buffer.from(source + 'trailer\n<< /Root 1 0 R /Size 4 >>\nstartxref\n' + xrefOffset + '\n%%EOF\n');
+}
+async function verifyIntake(token) {
+  const day = '2020-06-15';
+  const post = (metrics, expected=200) => api(token,'POST','reports',{day,metrics},expected);
+  const saved = (added,updated,ignored) => ({saved:true,added,updated,ignored});
+  const latest = async () => (await get(token)).reports.find(row=>row.day===day);
+  const height = {name:'身高',value:'175',unit:'cm',reference:''};
+  const weight = {name:'体重',value:'',unit:'kg',reference:''};
+  assert.deepEqual(await post([{name:'  ',value:'ignored'}]),saved(0,0,0));
+  assert.equal(await latest(),undefined);
+  assert.deepEqual(await post([height,weight,height]),saved(2,0,1));
+  assert.deepEqual(await post([{...weight,value:'65.2',reference:'50~70'}]),saved(0,1,0));
+  let record = await latest();
+  const revision = record.revision;
+  assert.deepEqual(await post([{...height,value:'175.00'}, {...weight,value:'65.200'}]),saved(0,0,2));
+  assert.equal((await latest()).revision,revision);
+  const extra = {name:'合成腰围',value:'80',unit:'cm',reference:''};
+  assert.match(await post([extra,{...weight,value:'66.2'}],409),/体重.*结果/);
+  assert.match(await post([{...height,unit:'m'}],409),/身高.*单位/);
+  assert.match(await post([{...weight,reference:'40~99'}],409),/体重.*参考值/);
+  assert.equal((await latest()).revision,revision);
+  assert.ok(!(await latest()).metrics.some(row=>row.name===extra.name));
+  for (const invalidDay of ['2023-02-29','2024-04-31','2024-2-9','2024-01-01Z','0000-01-01','9999-12-31']) {
+    assert.match(await api(token,'POST','reports',{day:invalidDay,metrics:[height]},400), /体检日期/);
+  }
+  assert.deepEqual(await api(token,'POST','reports',{day:'2024-02-29',metrics:[height]}),saved(1,0,0));
+  const savedBatches = await Promise.all([post([extra]),post([extra]),post([{name:'合成脉搏',value:'70',unit:'次/分'}])]);
+  assert.equal(savedBatches.reduce((sum,row)=>sum+row.added,0),2);
+  record = await latest();
+  assert.equal(record.metrics.length,4);
+  assert.equal(record.metrics.find(row=>row.name==='体重').value,'65.2');
+  const blankDay='2020-06-16';
+  const concurrently = await Promise.all([1,2].map(() => api(token,'POST','reports',{day:blankDay,metrics:[height]})));
+  assert.deepEqual(concurrently.map(row=>[row.added,row.ignored]).sort(),[[0,1],[1,0]]);
+  await api(token,'POST','reports',{day:blankDay,metrics:[metric('51'),{name:'体重测定',value:'',unit:'kg'}]});
+  const withBlankAlias = (await get(token)).reports.find(row => row.day === blankDay);
+  assert.equal(withBlankAlias.metrics.find(row => row.name === '体重').code,'weight');
+  assert.equal(withBlankAlias.metrics.find(row => row.name === '体重测定').parsed.kind,'missing');
+}
+async function verifyReportSources(owner, other, manager) {
+  const fileApi = (token, method, path, body, mime) => fetch(base + '/api/report/source' + path, {
+    method, headers: {...(token && {Authorization: 'Bearer ' + token}), ...(mime && {'Content-Type': mime})}, body,
+  });
+  async function upload(name, mime, data) {
+    const response = await fileApi(owner, 'POST', '?name=' + encodeURIComponent(name), data, mime);
+    assert.equal(response.status, 200, 'upload source');
+    return response.json();
+  }
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXKkAAAAASUVORK5CYII=', 'base64');
+  const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5/ooooA//2Q==', 'base64');
+  const pdf = samplePdf();
+  const file = await upload('来源.png', 'image/png', png);
+  const original = '?id=' + file.sourceId;
+  const thumbnail = '/thumbnail' + original;
+  assert.equal(file.hasThumbnail, false);
+  assert.equal((await fileApi('', 'GET', original)).status, 401);
+  assert.equal((await fileApi(other, 'GET', original)).status, 404);
+  assert.equal((await fileApi(owner, 'GET', thumbnail)).status, 404);
+  assert.equal((await fileApi(owner, 'PUT', thumbnail, pdf, 'image/jpeg')).status, 400);
+  assert.equal((await fileApi(owner, 'PUT', thumbnail, png, 'image/png')).status, 415);
+  assert.equal((await fileApi(other, 'PUT', thumbnail, jpeg, 'image/jpeg')).status, 404);
+  assert.equal((await fileApi(owner, 'POST', '?name=bad.png', pdf, 'image/png')).status, 400);
+  assert.deepEqual(await (await fileApi(owner, 'PUT', thumbnail, jpeg, 'image/jpeg')).json(), {saved:true});
+  async function verifyFile(path, mime, bytes) {
+    const response = await fileApi(owner, 'GET', path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), mime);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  }
+  await verifyFile(original, 'image/png', png);
+  await verifyFile(thumbnail, 'image/jpeg', jpeg);
+  const maxBytes = 8 * 1024 * 1024;
+  const largePdf = samplePdf(2 * maxBytes - samplePdf(maxBytes).length);
+  assert.equal(largePdf.length, maxBytes);
+  const largeFile = await upload('上限.pdf', 'application/pdf', largePdf);
+  await verifyFile('?id=' + largeFile.sourceId, 'application/pdf', largePdf);
+  await fileApi(owner, 'DELETE', '?id=' + largeFile.sourceId);
+  const duplicate = await upload('第二个名字.png', 'image/png', png);
+  assert.notEqual(duplicate.sourceId, file.sourceId);
+  assert.equal(duplicate.hasThumbnail, true);
+  assert.deepEqual(await (await fileApi(owner, 'DELETE', '?id=' + duplicate.sourceId)).json(), {deleted:true});
+  await verifyFile(original, 'image/png', png);
+  const document = await upload('来源.png', 'application/pdf', pdf);
+  assert.equal(document.hasThumbnail, false);
+  await verifyFile('?id=' + document.sourceId, 'application/pdf', pdf);
+  const scopeName = '女项' + testId;
+  const standard = {group: '隔离测试', name:scopeName, policy:'numeric', units:['kg'], sexScope:'female'};
+  const catalog = await api(manager, 'POST', 'admin/standards', standard);
+  const scopeCode = catalog.standards.find(row => row.name === scopeName).code;
+  const names = async path => (await api(owner, 'GET', path)).standards.map(row => row.name);
+  assert.ok(!(await names('standards')).includes(scopeName));
+  assert.ok(!(await names('standards?sex=male')).includes(scopeName));
+  assert.ok((await names('standards?sex=female')).includes(scopeName));
+  await api(owner,'GET','standards?sex=invalid',undefined,400);
+  const maleStandard = catalog.standards.find(row => row.sexScope === 'male');
+  assert.ok(maleStandard);
+  const maleDay = '2021-02-02';
+  await api(owner,'POST','reports',{day:maleDay,sex:'male',metrics:[
+    {...metric('1'),name:maleStandard.name}, metric('50'),
+  ]});
+  const date = '2021-02-03';
+  const input = {day:date, sex:'male', metrics:[
+    {...metric('11'),name:'合成一',sourceId:file.sourceId},
+    {...metric('12'),name:scopeName,sourceId:file.sourceId},
+    {...metric('13'),name:'合成二',sourceId:file.sourceId},
+    {...metric('14'),name:'合成三',sourceId:document.sourceId},
+    metric('51'),
+  ]};
+  await api(other, 'POST', 'reports', input, 409);
+  assert.ok(!(await get(other)).reports.some(row => row.day === date));
+  await api(owner, 'POST', 'reports', {...input,sex:'invalid'},400);
+  await api(owner, 'POST', 'reports', input);
+  const loadReport = async () => (await get(owner)).reports.find(row=>row.day===date);
+  let saved = await loadReport();
+  const path = 'reports?id=' + saved.id;
+  assert.equal(saved.sex, 'male');
+  assert.ok(!saved.metrics.some(row => row.name === scopeName));
+  assert.equal(saved.sources.find(row => row.id === file.sourceId).metricCount, 3);
+  assert.deepEqual(saved.sources.map(row => row.id).sort((a,b)=>a-b), [file.sourceId, document.sourceId].sort((a,b)=>a-b));
+  assert.equal((await fileApi(owner, 'DELETE', original)).status, 404);
+  function writable(row) {
+    const {name,value,unit,reference,sourceId} = row;
+    return {name,value,unit,reference,sourceId};
+  }
+  // A visible-only edit must preserve the hidden physical row and both source files.
+  await api(owner,'PUT',path,{day:date,sex:saved.sex,revision:saved.revision,visibilityVersion:saved.visibilityVersion,metrics:saved.metrics.map(writable)});
+  saved = await loadReport();
+  assert.equal(saved.sex,'male');
+  assert.equal(saved.metrics.find(row=>row.name==='合成三').sourceId,document.sourceId);
+  const changeSex = async sex => {
+    await api(owner,'PUT',path,{day:date,sex,revision:saved.revision,visibilityVersion:saved.visibilityVersion,metrics:saved.metrics.map(writable)});
+    saved = await loadReport();
+  };
+  await changeSex('female');
+  assert.deepEqual(saved.metrics.map(row=>row.name),input.metrics.map(row=>row.name));
+  assert.equal(saved.metrics.find(row=>row.name===scopeName).sourceId,file.sourceId);
+  assert.equal(saved.metrics.find(row=>row.name===scopeName).sexRestricted,true);
+  assert.equal(saved.metrics.find(row=>row.name==='体重').sexRestricted,false);
+  const femaleView = await api(owner,'GET','report?id='+saved.id);
+  assert.equal(femaleView.sex,'female');
+  assert.ok(!femaleView.rows.some(row=>row.name===maleStandard.name));
+  assert.equal(femaleView.rows.find(row=>row.name==='体重').delta,'+1');
+  await changeSex('male');
+  const stale = saved;
+  await api(manager,'POST','admin/standards',{code:scopeCode,sexScope:'all'});
+  await api(owner,'PUT',path,{day:date,revision:stale.revision,visibilityVersion:stale.visibilityVersion,metrics:stale.metrics.map(writable)},409);
+  saved = await loadReport();
+  assert.ok(saved.metrics.some(row => row.name === scopeName));
+  await api(manager,'POST','admin/standards',{code:scopeCode,sexScope:'female'});
+  saved = await loadReport();
+  const retained = saved.metrics.filter(row=>row.sourceId!==file.sourceId).map(row => ({...writable(row),sourceId:row.sourceId}));
+  const removal = {day:date,sex:'male',metrics:retained,removeSourceIds:[file.sourceId],revision:saved.revision,visibilityVersion:saved.visibilityVersion};
+  await api(owner,'PUT',path,{...removal,revision:saved.revision-1},409);
+  await verifyFile(original, 'image/png', png);
+  await api(owner,'PUT',path,removal);
+  saved = await loadReport();
+  assert.deepEqual(saved.metrics.map(row=>row.name),['合成三','体重']);
+  assert.deepEqual(saved.sources.map(row=>row.id),[document.sourceId]);
+  assert.equal((await fileApi(owner,'GET',original)).status,404);
+  assert.equal((await fileApi(owner,'GET',thumbnail)).status,404);
+  await changeSex('female');
+  assert.deepEqual(saved.metrics.map(row=>row.name),['合成三','体重']);
+  await verifyFile('?id=' + document.sourceId, 'application/pdf', pdf);
+  await api(owner,'DELETE',path,{revision:saved.revision});
+  assert.equal((await fileApi(owner,'GET','?id=' + document.sourceId)).status,404);
+}
+async function sendDocument(data, mime, consent = true) {
+  return fetch(base + '/api/import/draft?provider=GPT&consent=' + consent, {
+    method: 'POST', headers:{Authorization:'Bearer ' + bob, 'Content-Type':mime}, body:data,
+  });
+}
 const relay=http.createServer(async(req,res)=>{
   const chunks=[];
   for await (const chunk of req) chunks.push(chunk);
   const request=JSON.parse(Buffer.concat(chunks));
   assert.equal(req.url,'/v1/chat/completions');
   assert.equal(req.headers.authorization,undefined);
-  const importing=request.messages[0].content.includes('转录协议');
-  if(importing) calls++;
-  const weight=allDisagree?String(60+calls):calls===2?'63':'62';
-  const content=importing?JSON.stringify(report('2025-01-01',weight)):'合成摘要';
+  const instruction = request.messages[0].content;
+  const reviewing = instruction === prompts.transcription + '\n' + prompts.conflictReview;
+  const importing = reviewing || instruction === prompts.transcription;
+  assert.ok(importing || [prompts.standardMatching,prompts.summary,prompts.trend].includes(instruction));
+  if (reviewing) {
+    const input = request.messages[1].content;
+    const review = JSON.parse(Array.isArray(input) ? input.find(part=>part.type==='text').text : input);
+    assert.ok(review.conflictFields.includes('体重') || review.conflictFields.includes('体检人性别'));
+    if (review.source === '合成报告') assert.ok(review.conflictFields.includes('体检人性别'));
+  }
+  if (importing && request.messages[1].content === '合成同名顺序') {
+    const duplicate = value => ({...metric(value),name:'同一原名'});
+    const unique = name => ({...metric('1'),name});
+    const duplicates = [duplicate('1'),duplicate('2')];
+    const uniqueRows = [unique('合成 A'),unique('合成 B')];
+    reorderedPasses++;
+    const metrics = reorderedPasses===1 ? [...duplicates,...uniqueRows] : [...uniqueRows,...duplicates.reverse()];
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({day:'2025-01-01',sex:'unknown',metrics})}}]}));
+    return;
+  }
+  if (instruction === prompts.standardMatching) {
+    const facts = JSON.parse(request.messages[1].content);
+    assert.deepEqual(Object.keys(facts).sort(), ['keyword','sex','standards','unit']);
+    assert.equal(facts.sex, 'female');
+    assert.ok(facts.standards.every(row => ['all','female'].includes(row.sexScope)));
+    assert.ok(facts.standards.find(row => row.code === current.metrics[0].code));
+    assert.equal(facts.unit,'kg');
+    assert.equal(facts.keyword,fitKeyword);
+    suggestionCalls++;
+    const suggestion = {code:current.metrics[0].code,group:'模型返回的分组',name:'模型返回的名称',keyword:fitKeyword,sexScope:'female'};
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(suggestion)}}]}));
+    return;
+  }
+  if (instruction === prompts.trend) {
+    const facts = JSON.parse(request.messages[1].content);
+    assert.deepEqual(facts, {name:'体重', observations:[
+      {day:'2024-01-01',value:'60',unit:'kg',reference:'50~70'},
+      {day:'2025-01-01',value:'61',unit:'kg',reference:'50~70'},
+    ]});
+    trendRequests++;
+  }
+  const part = request.messages[1].content;
+  let weight = '62';
+  if (Array.isArray(part)) {
+    assert.ok(documentFixture);
+    const isPdf = documentFixture.mime === 'application/pdf';
+    const [file] = part.filter(item => item.type === (isPdf ? 'file' : 'image_url'));
+    const url = isPdf ? file.file.file_data : file.image_url.url;
+    assert.ok(url.startsWith('data:' + documentFixture.mime + ';base64,'));
+    assert.ok(Buffer.from(url.split(',')[1], 'base64').equals(documentFixture.data));
+    documentCalls++;
+    if (documentFixture.disagree) weight = String(60 + documentCalls);
+    else if (documentCalls === 2 && documentFixture.retry) weight = '63';
+  } else if (importing) {
+    calls++;
+    weight=allDisagree?String(60+calls):calls===2?'63':'62';
+  }
+  if (instruction === prompts.summary) assert.ok(!JSON.stringify(request.messages[1]).includes('sourceId'));
+  const recognizedSex = !Array.isArray(part) && calls === 2 ? 'male' : 'female';
+  const content=importing?JSON.stringify({...report('2025-01-01',weight), sex: recognizedSex}):'合成摘要';
   res.setHeader('Content-Type','application/json');
   res.end(JSON.stringify({choices:[{message:{content}}]}));
 });
@@ -76,18 +362,140 @@ try {
   const selector={provider:'DeepSeek',consent:true};
   const draft=await api(alice,'POST','import/draft',{...selector,text:'合成报告'});
   assert.equal(draft.attempts,3);
+  assert.equal(draft.sex,'female');
   assert.equal(draft.metrics[0].value,'62');
   assert.equal((await api(alice,'POST','summary',selector)).cached,false);
   assert.equal((await api(alice,'POST','summary',selector)).cached,true);
+  const trend = {...selector, code:current.metrics[0].code, throughDay:current.day};
+  await api(alice,'POST','reports',report('2025-06-01','63'));
+  await api(alice,'POST','trend',{...trend,consent:false},400);
+  await api(alice,'POST','trend',{...trend,throughDay:'2024-01-01'},400);
+  await api(bob,'POST','trend',trend,400);
+  await api('', 'POST','trend',trend,401);
+  assert.equal((await api(alice,'POST','trend',trend)).cached,false);
+  assert.equal((await api(alice,'POST','trend',trend)).cached,true);
+  assert.equal(trendRequests,1);
   allDisagree=true;
   for(let i=0;i<3;i++){
     await api(alice,'POST','import/draft',{...selector,text:'模拟三次分歧'},422);
   }
   await api(alice,'POST','import/draft',{...selector,text:'超出每日预算'},429);
   assert.equal(calls,12);
+  assert.ok((await get(bob)).documentProviders.includes('GPT'));
+  const pdf = samplePdf();
+  assert.equal((await sendDocument(pdf, 'application/pdf', false)).status,400);
+  assert.equal((await sendDocument(pdf, 'image/png')).status,400);
+  assert.equal(documentCalls,0);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXKkAAAAASUVORK5CYII=','base64');
+  const max = 8 * 1024 * 1024;
+  // The seven-digit xref offset adds four characters relative to the tiny PDF.
+  const largePdf = samplePdf(max - samplePdf(max).length + max);
+  assert.equal(largePdf.length,max);
+  for (const fixture of [{mime:'application/pdf',data:pdf,retry:true},{mime:'image/png',data:png},{mime:'application/pdf',data:largePdf}]) {
+    documentFixture = fixture;
+    documentCalls = 0;
+    const response = await sendDocument(fixture.data, fixture.mime);
+    assert.equal(response.status,200,await response.clone().text());
+    const result = await response.json();
+    assert.equal(result.attempts,fixture.retry ? 3 : 2);
+    assert.equal(result.metrics[0].value,'62');
+    assert.equal(documentCalls,result.attempts);
+  }
+  documentFixture = {mime:'image/png',data:png,disagree:true};
+  documentCalls = 0;
+  assert.equal((await sendDocument(png,'image/png')).status,422);
+  assert.equal(documentCalls,3);
+  const reordered = await api(bob,'POST','import/draft',{...selector,text:'合成同名顺序'});
+  assert.equal(reordered.attempts,2);
+  assert.deepEqual(reordered.metrics.filter(row=>row.name==='同一原名').map(row=>row.value).sort(),['1','2']);
+
+  const manager = (await signIn(adminCredentials)).token;
+  const {standards} = await api(bob,'GET','standards');
+  const standard = standards.find(row=>row.code === current.metrics[0].code);
+  assert.equal(standard.name,'体重');
+  const edit = {code:standard.code,keywords:[fitKeyword]};
+  await api('', 'GET','standards',undefined,401);
+  await api(bob,'POST','admin/standards',{...edit,admin:true},403);
+  const suggestionRequest = {provider:'DeepSeek',consent:true,name:fitKeyword,unit:'kg',sex:'female'};
+  await api(bob,'POST','standards/suggest',suggestionRequest,403);
+  await api(manager,'POST','standards/suggest',{...suggestionRequest,consent:false},400);
+  assert.equal(suggestionCalls,0);
+  const suggestion = await api(manager,'POST','standards/suggest',suggestionRequest);
+  assert.deepEqual(suggestion,{code:standard.code,group:standard.group,name:standard.name,keyword:fitKeyword,sexScope:'all'});
+  assert.equal(suggestionCalls,1);
+  const beforeAdoption = await api(bob,'GET','standards');
+  assert.ok(!beforeAdoption.standards.find(row=>row.code===standard.code).keywords.includes(fitKeyword));
+  await api(bob,'POST','reports',{day:'2023-01-01',metrics:[{...metric('59'),name:fitKeyword}]});
+  await api(bob,'POST','reports',report('2024-01-01','61'));
+  assert.ok((await get(bob)).reports[1].metrics[0].code.startsWith('raw/'));
+  await api(manager,'POST','admin/standards',edit);
+  const again = await api(manager,'POST','admin/standards',edit);
+  const updated = again.standards.find(row=>row.code===standard.code);
+  assert.equal(updated.editableKeywords.filter(name=>name===fitKeyword).length,1);
+  const aligned = await get(bob);
+  assert.equal(aligned.reports[1].metrics[0].name, fitKeyword);
+  assert.equal(aligned.reports[1].metrics[0].code, standard.code);
+  assert.equal(aligned.comparison[0].delta,'+2');
+  const spelling = '体　重';
+  await api(bob,'POST','reports',{day:'2024-02-01',metrics:[{...metric('130'),name:spelling,unit:'lb'}]});
+  let latest = await get(bob);
+  assert.equal(latest.reports[0].metrics[0].code,standard.code);
+  assert.equal(latest.reports[0].metrics[0].name,spelling);
+  assert.equal(latest.comparison[0].delta,null);
+  const cholesterol = standards.find(row=>row.keywords.some(keyword=>keyword.toUpperCase()==='TC'));
+  assert.ok(cholesterol);
+  await api(bob,'POST','reports',{day:'2024-03-01',metrics:[
+    {...metric('5.1'),name:'ＴＣ',unit:'mmol/L'},
+    {...metric('62'),name:fitKeyword},
+    metric('63'),
+    {...metric('55'),name:'去脂体重'},
+  ]});
+  latest = await get(bob);
+  assert.equal(latest.reports[0].metrics[0].code,cholesterol.code);
+  assert.deepEqual(latest.reports[0].metrics.slice(1).map(row=>row.value),['62','63','55']);
+  assert.equal(new Set(latest.reports[0].metrics.map(row=>row.code)).size,4);
+  assert.ok(latest.reports[0].metrics[3].code.startsWith('raw/'));
+  for(const row of latest.reports.slice(0,2)) await api(bob,'DELETE','reports?id='+row.id,{revision:row.revision});
+  const customName = '合成小项' + testId;
+  const create = {group:'合成分组',name:customName,units:['kg'],keywords:[fitKeyword],policy:'numeric'};
+  const added = (await api(manager,'POST','admin/standards',create)).standards.find(row=>row.name===customName);
+  assert.ok(added?.code && added.code !== standard.code);
+  assert.equal((await api(manager,'POST','admin/standards',create)).standards.filter(row=>row.name===customName).length,1);
+  assert.ok((await get(bob)).reports[1].metrics[0].code.startsWith('raw/'),'ambiguous keywords must stay unclassified');
+  await api(manager,'POST','admin/standards',{code:added.code,removeKeywords:[fitKeyword]});
+  assert.equal((await get(bob)).reports[1].metrics[0].code, standard.code);
+  await api(manager,'POST','admin/standards',{code:standard.code,removeKeywords:[fitKeyword]});
+  assert.ok((await get(bob)).reports[1].metrics[0].code.startsWith('raw/'));
 } finally { relay.close(); relay.closeAllConnections(); }
+await verifyReportSources(alice, bob, (await signIn(adminCredentials)).token);
+await verifyIntake(alice);
 for(const row of (await get(alice)).reports) {
   assert.deepEqual(await api(alice,'DELETE','reports?id='+row.id,{revision:row.revision}), {deleted:true});
 }
 assert.equal((await get(alice)).reports.length,0);
-console.log('MySQL archive, rollback, isolation, model quota, retry and cache paths passed');
+const secondLogin = await signIn(bobAccount.credentials);
+await api(bob, 'POST', 'auth/password', {currentPassword:password(),newPassword:password()}, 403);
+const newPassword = password();
+assert.deepEqual(await api(bob, 'POST', 'auth/password', {currentPassword:bobAccount.credentials.password,newPassword}), {changed:true});
+await api(bob, 'GET', 'archive', undefined, 401);
+await api(secondLogin.token, 'GET','archive',undefined,401);
+await signIn(bobAccount.credentials, 401);
+const bobAfterChange = await signIn({...bobAccount.credentials,password:newPassword});
+assert.deepEqual(await api(bobAfterChange.token,'DELETE','auth/token'), {revoked:true});
+await api(bobAfterChange.token,'GET','archive',undefined,401);
+await aliceAccount.review('rejected');
+await api(alice,'GET','archive',undefined,401);
+await signIn(aliceAccount.credentials,403);
+await aliceAccount.review('approved');
+await api(alice,'GET','archive',undefined,401);
+const ttlSeconds = Number(process.env.TEST_AUTH_TTL_SECONDS);
+if (ttlSeconds) {
+  const {token} = await signIn(aliceAccount.credentials);
+  await delay(ttlSeconds * 600);
+  await get(token);
+  await delay(ttlSeconds * 600);
+  await get(token);
+  await delay(ttlSeconds * 1000 + 250);
+  await api(token,'GET','archive',undefined,401);
+}
+console.log('Accounts, Redis sessions, archive, provenance, sex scopes, isolation and model flows passed');

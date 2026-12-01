@@ -1,25 +1,174 @@
 <script setup>
-import { ref, computed } from "vue";
+import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
+import {
+  saveRemembered,
+  loadRemembered,
+  clearRememberedPassword,
+  saveToken,
+  loadToken,
+  clearToken,
+} from "./remember.js";
 import { Capacitor } from "@capacitor/core";
+import { prepareReportFile } from "./report-compression.js";
+import MetricTrend from "./MetricTrend.vue";
+import IndicatorStandards from "./IndicatorStandards.vue";
+import SourceThumbnail from "./SourceThumbnail.vue";
+import SourceViewer from "./SourceViewer.vue";
+import { checkedSourceFile, createSourcePreviews, sourceFileTypes } from "./report-source.js";
 const access = ref(""),
-  token = ref(""),
+  username = ref(""),
+  password = ref(""),
+  currentPassword = ref(""),
+  newPassword = ref(""),
+  authMode = ref("login"),
+  rememberMode = ref("account"),
+  isAdmin = ref(false),
+  accounts = ref([]),
   member = ref(""),
   reports = ref([]),
   selected = ref(""),
   report = ref(null),
   providers = ref([]),
+  documentProviders = ref([]),
   status = ref(""),
-  view = ref("login"),
+  view = ref("checking"),
   busy = ref(false),
   editing = ref(null),
   day = ref(""),
+  sex = ref("unknown"),
   metrics = ref([]),
   source = ref(""),
   provider = ref(""),
   consent = ref(false),
-  reading = ref(false);
+  reading = ref(false),
+  selectedFile = ref(null),
+  uploadFile = ref(null),
+  fileKind = ref("report");
+const reportSources = ref([]), viewingSource = ref(null), removeTarget = ref(null);
+const removalDialog = ref(null), sourcePicker = ref(null);
+const accountMenu = ref(null), accountOrigin = ref("workspace");
+const accountPage = computed(() => view.value === "password" || view.value === "admin");
+const accountFromStandards = computed(() => accountPage.value && accountOrigin.value === "standards");
+const accountReturnLabel = computed(() => accountOrigin.value === "standards" ? "返回指标标准库" : "返回档案");
+const sourceById = computed(() => new Map(reportSources.value.map(item => [item.id, item])));
+const removalSource = computed(() => sourceById.value.get(removeTarget.value?.sourceId));
+const removedSources = reactive(new Set());
+const availableSources = computed(() => reportSources.value.filter(item => !removedSources.has(item.id)));
+const removalCount = computed(() => {
+  const id = removeTarget.value?.sourceId;
+  const visible = metrics.value.filter(row => row.sourceId === id).length;
+  const previouslyVisible = editing.value?.metrics.filter(row => row.sourceId === id).length || 0;
+  const hidden = removedSources.has(id) ? 0 : Math.max(0, (removalSource.value?.metricCount || 0) - previouslyVisible);
+  return visible + hidden;
+});
+const appendImport = ref(false);
+const sexLabels = { unknown: "未填写", male: "男", female: "女" };
+function reportSex(value) {
+  return value === "male" || value === "female" ? value : "unknown";
+}
+const selectedSex = computed(() => reportSex(reports.value.find(item => String(item.id) === selected.value)?.sex));
+const sameDayReport = computed(() => !editing.value && reports.value.find(item => item.day === day.value));
+let previews = createSourcePreviews(api), sourcePickerRow = null;
+let nextRowKey = 1, nextLocalSourceId = -1;
 let generation = 0,
   pending = null;
+let archiveNeedsRefresh = false;
+async function restoreRemembered() {
+  const saved = await loadRemembered();
+  rememberMode.value = saved.mode;
+  username.value = saved.username;
+  password.value = saved.password;
+  if (saved.warning) status.value = saved.warning;
+}
+onMounted(async () => {
+  await restoreRemembered();
+  const token = await loadToken();
+  if (!token) {
+    view.value = "login";
+    return;
+  }
+  access.value = token;
+  await restoreSession();
+});
+let navigatingBack = false;
+let returningHome = false;
+const childView = () =>
+  ["editor", "import", "admin", "password", "standards"].includes(view.value) ||
+  (view.value === "login" && authMode.value === "register");
+watch(
+  childView,
+  (isChild, wasChild) => {
+    if (navigatingBack || returningHome) return;
+    if (isChild && !history.state?.healthykeepChild) {
+      history.pushState({ healthykeepChild: true }, "");
+    } else if (wasChild && !isChild && history.state?.healthykeepChild) {
+      returningHome = true;
+      history.back();
+    }
+  },
+  { flush: "sync" },
+);
+function onBrowserBack() {
+  if (returningHome) {
+    returningHome = false;
+    if (childView()) history.pushState({ healthykeepChild: true }, "");
+    return;
+  }
+  if (!childView()) return;
+  if (accountFromStandards.value) {
+    leaveAccountPage();
+    history.pushState({ healthykeepChild: true }, "");
+    return;
+  }
+  if (busy.value && view.value === "editor") {
+    history.pushState({ healthykeepChild: true }, "");
+    return;
+  }
+  if (viewingSource.value || removeTarget.value || (view.value === "import" && appendImport.value)) {
+    viewingSource.value = null;
+    removeTarget.value = null;
+    if (view.value === "import") leaveImport();
+    history.pushState({ healthykeepChild: true }, "");
+    return;
+  }
+  navigatingBack = true;
+  cancel();
+  clearEditor();
+  selectedFile.value = null;
+  uploadFile.value = null;
+  currentPassword.value = "";
+  newPassword.value = "";
+  editing.value = null;
+  if (access.value) {
+    returnToWorkspace();
+  } else {
+    authMode.value = "login";
+    view.value = "login";
+    password.value = "";
+  }
+  navigatingBack = false;
+}
+function closeAccountMenu(restoreFocus = false) {
+  const menu = accountMenu.value;
+  if (!menu?.open) return;
+  menu.open = false;
+  if (restoreFocus) menu.querySelector("summary").focus();
+}
+function dismissOutsideAccountMenu(event) {
+  if (!accountMenu.value?.contains(event.target)) closeAccountMenu();
+}
+onMounted(() => {
+  window.addEventListener("popstate", onBrowserBack);
+  document.addEventListener("click", dismissOutsideAccountMenu);
+  document.addEventListener("focusin", dismissOutsideAccountMenu);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("popstate", onBrowserBack);
+  document.removeEventListener("click", dismissOutsideAccountMenu);
+  document.removeEventListener("focusin", dismissOutsideAccountMenu);
+  cancel();
+  previews.close();
+});
 const base = import.meta.env.VITE_API_BASE_URL || "";
 const fields = [
   ["name", "指标名称", "如：体重"],
@@ -48,7 +197,8 @@ function endpoint(path) {
     throw Error("请在构建时配置 HTTPS API 地址");
   return base.replace(/\/$/, "") + path;
 }
-async function api(path, options = {}) {
+async function api(path, options = {}, responseType = "json") {
+  const token = access.value;
   const res = await fetch(endpoint(path), {
     cache: "no-store",
     ...options,
@@ -60,9 +210,19 @@ async function api(path, options = {}) {
       const data = JSON.parse(msg);
       msg = typeof data?.error === "string" ? data.error : "";
     } catch {}
+    if (res.status === 401 && token && access.value === token && path !== "/api/auth/token") {
+      await clearToken();
+      clearSession();
+      await restoreRemembered();
+      status.value = "登录已过期，请重新登录";
+      throw Error(status.value);
+    }
     throw Error(msg.trim() || "请求失败");
   }
-  return res.json();
+  if (responseType === "blob") return res.blob();
+  if (res.status === 204) return {};
+  const body = await res.text();
+  return body ? JSON.parse(body) : {};
 }
 async function show() {
   const v = ++generation;
@@ -78,49 +238,341 @@ async function show() {
     if (v === generation) status.value = e.message;
   }
 }
-async function login() {
-  busy.value = true;
-  access.value = token.value.trim();
+function clearSession() {
+  ++generation;
+  archiveNeedsRefresh = false;
+  cancel();
+  clearEditor();
+  access.value = "";
+  isAdmin.value = false;
+  accounts.value = [];
+  member.value = "";
+  reports.value = [];
+  selected.value = "";
+  report.value = null;
+  providers.value = [];
+  documentProviders.value = [];
+  provider.value = "";
+  editing.value = null;
+  metrics.value = [];
+  day.value = "";
+  source.value = "";
+  selectedFile.value = null;
+  uploadFile.value = null;
+  consent.value = false;
+  password.value = "";
+  currentPassword.value = "";
+  newPassword.value = "";
+  view.value = "login";
+}
+async function restoreSession() {
+  view.value = "checking";
   try {
-    const a = await api("/api/archive");
-    member.value = a.member;
-    reports.value = a.reports;
-    providers.value = a.providers;
-    provider.value = a.providers[0] || "";
-    selected.value = String(a.reports[0]?.id || "");
-    token.value = "";
+    const archive = await api("/api/archive");
+    member.value = archive.member;
+    isAdmin.value = archive.admin === true;
+    reports.value = archive.reports;
+    providers.value = archive.providers;
+    documentProviders.value = archive.documentProviders || [];
+    provider.value = documentProviders.value[0] || "";
+    selected.value = String(archive.reports[0]?.id || "");
+    password.value = "";
     view.value = "workspace";
     await show();
   } catch (e) {
-    access.value = "";
+    if (access.value) {
+      view.value = "recover";
+      status.value = "无法恢复登录状态：" + e.message;
+    }
+  }
+}
+async function login() {
+  busy.value = true;
+  status.value = "";
+  try {
+    const credentials = {
+      username: username.value.trim(),
+      password: password.value,
+    };
+    if (authMode.value === "register") {
+      await api("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(credentials),
+      });
+      password.value = "";
+      authMode.value = "login";
+      status.value = "注册成功，请等待管理员审核后登录。";
+      return;
+    }
+    const session = await api("/api/auth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(credentials),
+    });
+    access.value = session.token;
+    isAdmin.value = session.admin === true;
+    password.value = "";
+    const a = await api("/api/archive");
+    member.value = a.member;
+    isAdmin.value = a.admin === true;
+    reports.value = a.reports;
+    providers.value = a.providers;
+    documentProviders.value = a.documentProviders || [];
+    provider.value = documentProviders.value[0] || "";
+    selected.value = String(a.reports[0]?.id || "");
+    const warning = await saveRemembered(
+      rememberMode.value,
+      credentials.username,
+      credentials.password,
+    );
+    const tokenWarning = await saveToken(access.value);
+    view.value = "workspace";
+    await show();
+    if (warning || tokenWarning)
+      status.value = [warning, tokenWarning].filter(Boolean).join(" ");
+  } catch (e) {
+    if (access.value) clearSession();
     status.value = e.message;
   } finally {
     busy.value = false;
   }
 }
-function openEditor(item = null) {
+async function logout() {
+  busy.value = true;
+  let warning = "";
+  try {
+    await api("/api/auth/token", { method: "DELETE" });
+  } catch (e) {
+    warning = "退出时未能确认令牌撤销：" + e.message;
+  } finally {
+    const removed = await clearToken();
+    clearSession();
+    await restoreRemembered();
+    if (!removed && !warning)
+      warning = "无法清除本地登录状态，请关闭并清理浏览器站点数据。";
+    busy.value = false;
+    if (warning) status.value = warning;
+  }
+}
+async function changePassword() {
+  busy.value = true;
+  try {
+    await api("/api/auth/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        currentPassword: currentPassword.value,
+        newPassword: newPassword.value,
+      }),
+    });
+    await clearRememberedPassword(username.value.trim());
+    await clearToken();
+    clearSession();
+    rememberMode.value =
+      rememberMode.value === "both" ? "account" : rememberMode.value;
+    status.value = "密码已修改，请重新登录。";
+  } catch (e) {
+    status.value = e.message;
+  } finally {
+    busy.value = false;
+  }
+}
+async function openAccountPage(page) {
+  accountOrigin.value = view.value;
+  closeAccountMenu();
   ++generation;
-  editing.value = item;
-  day.value = item?.day || today();
-  metrics.value = (item?.metrics?.length ? item.metrics : [{}]).map((x) => ({
+  status.value = "";
+  view.value = page;
+  if (page !== "admin") return;
+  accounts.value = [];
+  busy.value = true;
+  try {
+    const result = await api("/api/admin/accounts");
+    if (view.value === "admin") accounts.value = result.accounts;
+  } catch (e) {
+    if (view.value === "admin") status.value = e.message;
+  } finally {
+    busy.value = false;
+  }
+}
+function leaveAccountPage() {
+  currentPassword.value = "";
+  newPassword.value = "";
+  status.value = "";
+  if (accountOrigin.value === "standards") openStandards();
+  else returnToWorkspace();
+}
+function openStandards() {
+  ++generation;
+  status.value = "";
+  view.value = "standards";
+}
+async function refreshStandardArchive() {
+  const token = access.value;
+  const archive = await api("/api/archive");
+  if (access.value !== token) return;
+  reports.value = archive.reports;
+  if (!reports.value.some((item) => String(item.id) === selected.value))
+    selected.value = String(reports.value[0]?.id || "");
+  archiveNeedsRefresh = false;
+  if (view.value === "workspace") await show();
+}
+async function returnToWorkspace() {
+  view.value = "workspace";
+  if (!archiveNeedsRefresh) return show();
+  try {
+    await refreshStandardArchive();
+  } catch (e) {
+    if (access.value) status.value = "档案刷新失败：" + e.message;
+  }
+}
+async function saveStandard(body) {
+  if (!isAdmin.value) throw Error("仅管理员可以修改指标标准库。");
+  const token = access.value;
+  const result = await api("/api/admin/standards", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (access.value !== token) return result;
+  archiveNeedsRefresh = true;
+  try {
+    await refreshStandardArchive();
+  } catch (e) {
+    return { ...result, warning: "档案刷新失败，返回档案时将重试。" };
+  }
+  return result;
+}
+async function review(id, decision) {
+  busy.value = true;
+  try {
+    await api("/api/admin/review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, status: decision }),
+    });
+    const result = await api("/api/admin/accounts");
+    accounts.value = result.accounts;
+  } catch (e) {
+    status.value = e.message;
+  } finally {
+    busy.value = false;
+  }
+}
+function metricRow(x = {}, sourceId = 0) {
+  return {
+    key: nextRowKey++, sourceId,
     name: x.name || "",
     value: x.value || "",
     unit: x.unit || "",
     reference: x.reference || "",
-  }));
+  };
+}
+function clearEditor() {
+  removedSources.clear();
+  previews.close();
+  previews = createSourcePreviews(api);
+  viewingSource.value = null;
+  removeTarget.value = null;
+  sourcePickerRow = null;
+  reportSources.value = [];
+  metrics.value = [];
+  editing.value = null;
+  appendImport.value = false;
+}
+function openEditor(item = null) {
+  ++generation;
+  clearEditor();
+  editing.value = item;
+  day.value = item?.day || today();
+  sex.value = reportSex(item?.sex);
+  reportSources.value = (item?.sources || []).map(s => ({ ...s, id: Number(s.id) }));
+  metrics.value = item
+    ? item.metrics.map(x => metricRow(x, Number(x.sourceId || 0)))
+    : [metricRow()];
   view.value = "editor";
   status.value = "";
 }
 async function closeEditor() {
+  clearEditor();
   view.value = "workspace";
-  editing.value = null;
   await show();
 }
-async function save() {
-  busy.value = true;
-  let saved = false;
+function registerLocalFile(file) {
+  const item = { id: nextLocalSourceId--, name: file.name, mimeType: file.type, file };
+  reportSources.value.push(item);
+  return item.id;
+}
+function pickSource(row) {
+  sourcePickerRow = row;
+  sourcePicker.value.click();
+}
+function attachFile(event) {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file || !sourcePickerRow) return;
   try {
-    await api(
+    sourcePickerRow.sourceId = registerLocalFile(checkedSourceFile(file));
+    status.value = "";
+  } catch (e) {
+    status.value = e.message;
+  } finally {
+    sourcePickerRow = null;
+  }
+}
+async function askRemove(row) {
+  removeTarget.value = row;
+  await nextTick();
+  removalDialog.value?.showModal();
+}
+function removeMetrics(allFromFile) {
+  const row = removeTarget.value;
+  if (!row || (allFromFile && !removalSource.value)) return;
+  if (allFromFile && row.sourceId > 0) removedSources.add(row.sourceId);
+  metrics.value = allFromFile
+    ? metrics.value.filter(item => item.sourceId !== row.sourceId)
+    : metrics.value.filter(item => item.key !== row.key);
+  removeTarget.value = null;
+  status.value = "已从草稿移除，保存后生效。";
+}
+async function save() {
+  if (busy.value) return;
+  const rows = metrics.value.filter(row => row.name.trim());
+  if (!editing.value && !rows.length) {
+    status.value = "请先填写至少一项指标的名称。";
+    return;
+  }
+  busy.value = true;
+  const token = access.value;
+  const staged = new Set();
+  const savedDay = day.value;
+  const isEdit = Boolean(editing.value);
+  let savedMessage = "";
+  try {
+    const ids = new Map();
+    for (const id of new Set(rows.map(row => row.sourceId))) {
+      if (id >= 0) continue;
+      const item = sourceById.value.get(id);
+      status.value = "正在保存来源文件：" + item.name;
+      const result = await api("/api/report/source?name=" + encodeURIComponent(item.name), {
+        method: "POST", headers: { "Content-Type": item.mimeType }, body: item.file,
+      });
+      if (access.value !== token) throw Error("登录状态已改变。");
+      const sourceId = Number(result.sourceId);
+      if (!Number.isSafeInteger(sourceId) || sourceId <= 0) throw Error("来源保存失败，请重试。");
+      staged.add(sourceId);
+      ids.set(id, sourceId);
+      if (!result.hasThumbnail) {
+        const thumbnail = await previews.thumbnail(item);
+        await api("/api/report/source/thumbnail?id=" + sourceId, {
+          method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: thumbnail.blob,
+        });
+      }
+    }
+    if (access.value !== token) throw Error("登录状态已改变。");
+    status.value = "正在保存报告…";
+    const result = await api(
       editing.value
         ? "/api/reports?id=" + encodeURIComponent(editing.value.id)
         : "/api/reports",
@@ -128,27 +580,43 @@ async function save() {
         method: editing.value ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          day: day.value,
-          metrics: metrics.value.map((x) =>
-            Object.fromEntries(
-              Object.entries(x).map(([k, v]) => [k, v.trim()]),
-            ),
-          ),
+          day: savedDay,
+          sex: sex.value,
+          metrics: rows.map(x => ({
+            name: x.name.trim(), value: x.value.trim(), unit: x.unit.trim(), reference: x.reference.trim(),
+            sourceId: ids.get(x.sourceId) ?? x.sourceId,
+          })),
           revision: editing.value?.revision,
+          removeSourceIds: [...removedSources],
+          visibilityVersion: editing.value?.visibilityVersion,
         }),
       },
     );
-    saved = true;
+    savedMessage = "报告已保存。";
+    if (!isEdit) {
+      savedMessage = result.added > 0 || result.updated > 0
+        ? "新增 " + result.added + " 项，补全 " + result.updated + " 项，忽略 " + result.ignored + " 项重复指标。"
+        : "报告无变化，忽略 " + result.ignored + " 项重复指标。";
+    }
     const a = await api("/api/archive");
+    if (access.value !== token) return;
     reports.value = a.reports;
-    selected.value = String(
-      a.reports.find((r) => r.day === day.value)?.id || "",
-    );
+    const savedReport = a.reports.find(r => r.day === savedDay);
+    if (savedReport) selected.value = String(savedReport.id);
     await closeEditor();
-    status.value = "报告已保存";
+    if (access.value === token) status.value = savedMessage + (status.value ? " 报告详情加载失败：" + status.value : "");
   } catch (e) {
-    if (saved) view.value = "workspace";
-    status.value = saved ? "报告已保存，刷新后可查看。" : e.message;
+    if (access.value !== token) return;
+    if (savedMessage) {
+      clearEditor();
+      view.value = "workspace";
+      archiveNeedsRefresh = true;
+      status.value = savedMessage + " 刷新档案后可查看。";
+    } else {
+      const cleanup = await Promise.allSettled([...staged].map(id =>
+        api("/api/report/source?id=" + id, { method: "DELETE" })));
+      if (access.value === token) status.value = e.message + (cleanup.some(r => r.status === "rejected") ? " 部分暂存来源清理未确认。" : "");
+    }
   } finally {
     busy.value = false;
   }
@@ -158,46 +626,116 @@ function cancel() {
   pending = null;
   reading.value = false;
 }
-function openImport() {
+function openImport(append = false) {
   cancel();
+  if (!append) clearEditor();
+  else {
+    previews.close();
+    previews = createSourcePreviews(api);
+  }
+  appendImport.value = append;
   source.value = "";
+  selectedFile.value = null;
+  uploadFile.value = null;
+  fileKind.value = "report";
   consent.value = false;
   view.value = "import";
   status.value = "";
   ++generation;
 }
-async function read(event) {
+function leaveImport() {
   cancel();
-  const file = event.target.files[0];
   source.value = "";
+  selectedFile.value = null;
+  uploadFile.value = null;
   consent.value = false;
+  if (!appendImport.value) return closeEditor();
+  appendImport.value = false;
+  view.value = "editor";
   status.value = "";
+}
+function fileSize(bytes) {
+  return (bytes / 1024).toFixed(1) + " KB";
+}
+async function prepareFile(readText = false) {
+  cancel();
+  const file = selectedFile.value;
+  uploadFile.value = null;
+  consent.value = false;
   if (!file) return;
-  if (file.size > 8 * 1024 * 1024) {
-    status.value = "单份文件上限为 8 MB";
+  if (fileKind.value === "imaging" && !file.type.startsWith("image/")) {
+    status.value = "CT / 核磁请单独选择图片；PDF 请选择常规报告。";
     return;
   }
   const c = (pending = new AbortController());
   reading.value = true;
-  status.value = "正在本机读取报告文字…";
+  status.value = "正在准备文件" + (readText ? "并读取文字…" : "…");
   try {
-    const { readFile } = await import("./file-reader.js");
-    const content = await readFile(file, c.signal, (m) => {
-      if (!c.signal.aborted) status.value = m;
-    });
-    if (!c.signal.aborted) {
-      source.value = content;
-      status.value = "文字已读取，请核对并选择模型。";
-    }
+    const textTask = readText
+      ? import("./file-reader.js").then(({ readFile }) =>
+          readFile(file, c.signal, (message) => {
+            if (!c.signal.aborted) status.value = message;
+          }),
+        )
+      : Promise.resolve(source.value);
+    const [prepared, textResult] = await Promise.allSettled([
+      prepareReportFile(file, {
+        preserveDetail: fileKind.value === "imaging",
+        signal: c.signal,
+      }),
+      textTask,
+    ]);
+    if (c.signal.aborted) return;
+    if (prepared.status === "rejected") throw prepared.reason;
+    uploadFile.value = prepared.value;
+    if (textResult.status === "fulfilled") source.value = textResult.value;
+    else if (readText) source.value = "";
+    status.value =
+      textResult.status === "rejected"
+        ? "本机文字读取失败，仍可核对文件并上传。"
+        : "请核对文字和文件，再选择模型并确认发送。";
   } catch (e) {
     if (!c.signal.aborted) status.value = e.message;
   } finally {
     if (pending === c) reading.value = false;
   }
 }
+async function read(event) {
+  cancel();
+  try {
+    const file = event.target.files[0];
+    selectedFile.value = file ? checkedSourceFile(file) : null;
+  } catch (e) {
+    event.target.value = "";
+    selectedFile.value = null;
+    uploadFile.value = null;
+    source.value = "";
+    consent.value = false;
+    status.value = e.message;
+    return;
+  }
+  source.value = "";
+  const name = selectedFile.value?.name || "";
+  fileKind.value =
+    selectedFile.value?.type.startsWith("image/") &&
+    /(?:^|[^a-z0-9])(?:ct|mri)(?:[^a-z0-9]|$)|核磁|磁共振/i.test(name)
+      ? "imaging"
+      : "report";
+  await prepareFile(true);
+}
 async function recognize() {
-  if (!source.value.trim() || source.value.trim().length > 30000) {
-    status.value = "请保留 1 至 30000 字的检查结果。";
+  const file = uploadFile.value;
+  const original = selectedFile.value;
+  if (!documentProviders.value.includes(provider.value)) {
+    status.value = "尚未配置支持文件识别的模型线路。";
+    return;
+  }
+  if (!file || !original) {
+    status.value = "请选择报告文件。";
+    return;
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    status.value = "发送文件超过 8 MB，请缩小后重试。";
     return;
   }
   cancel();
@@ -205,19 +743,37 @@ async function recognize() {
   reading.value = true;
   status.value = "正在独立解析并比对结果，最多 3 次…";
   try {
-    const draft = await api("/api/import/draft", {
+    const query = new URLSearchParams({
+      provider: provider.value,
+      consent: String(consent.value),
+    });
+    const draft = await api("/api/import/draft?" + query, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text: source.value.trim(),
-        provider: provider.value,
-        consent: consent.value,
-      }),
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
       signal: c.signal,
     });
     if (c.signal.aborted) return;
-    openEditor({ day: draft.day, metrics: draft.metrics });
-    editing.value = null;
+    if (!draft.metrics?.length) throw Error("文件中未识别到指标，可返回手动录入。");
+    const importedSex = reportSex(draft.sex);
+    if (appendImport.value && sex.value !== "unknown" && importedSex !== "unknown" && sex.value !== importedSex)
+      throw Error("文件识别的体检人性别（" + sexLabels[importedSex] + "）与当前报告（" + sexLabels[sex.value] + "）不一致。请核对体检人，返回编辑或更换文件。");
+    const prior = appendImport.value
+      ? metrics.value.filter(row => row.sourceId || fields.some(([key]) => row[key].trim()))
+      : [];
+    if (prior.length + draft.metrics.length > 250) throw Error("合并后超过 250 项，请缩小本次识别范围。");
+    if (!appendImport.value) {
+      openEditor();
+      day.value = draft.day || today();
+    }
+    if (sex.value === "unknown") sex.value = importedSex;
+    const id = registerLocalFile(original);
+    metrics.value = [...prior, ...draft.metrics.map(row => metricRow(row, id))];
+    selectedFile.value = null;
+    uploadFile.value = null;
+    source.value = "";
+    appendImport.value = false;
+    view.value = "editor";
     status.value =
       "已完成 " + draft.attempts + " 次识别，请对照原件核对后保存。";
   } catch (e) {
@@ -245,35 +801,163 @@ async function remove() {
     busy.value = false;
   }
 }
-const val = (x) => (x ? [x.value, x.unit].filter(Boolean).join(" ") : "—");
+const val = (x) => x ? (x.value ? [x.value, x.unit].filter(Boolean).join(" ") : "待补录") : "—";
+function printReport() {
+  window.print();
+}
 </script>
 <template>
   <header>
     <b class="brand"><span>✚</span> HealthyKeep</b><span>家庭体检档案</span>
   </header>
   <main>
+    <p v-if="view === 'checking'" role="status">正在检查登录状态…</p>
+    <section v-if="view === 'recover'" class="admin-panel">
+      <h1>暂时无法恢复登录</h1>
+      <button @click="restoreSession">重试</button>
+      <button class="quiet" @click="logout">退出</button>
+    </section>
     <form v-if="view === 'login'" @submit.prevent="login">
-      <h1>查看体检报告</h1>
+      <h1>{{ authMode === "login" ? "登录家庭档案" : "注册账号" }}</h1>
       <label
-        >成员访问码<input
-          v-model="token"
+        >账号<input v-model="username" required autocomplete="username"
+      /></label>
+      <label
+        >密码<input
+          v-model="password"
           type="password"
           required
-          autocomplete="off" /></label
-      ><button :disabled="busy">打开档案</button>
+          :autocomplete="
+            authMode === 'login' ? 'current-password' : 'new-password'
+          "
+      /></label>
+      <p v-if="authMode === 'register'">注册后须等待管理员审核通过。</p>
+      <label v-if="authMode === 'login'"
+        >登录信息
+        <select v-model="rememberMode">
+          <option value="account">只记账号（默认）</option>
+          <option value="both">记住账号和密码</option>
+          <option value="none">不保存</option>
+        </select>
+      </label>
+      <button :disabled="busy">
+        {{ authMode === "login" ? "登录" : "提交注册" }}
+      </button>
+      <button
+        type="button"
+        class="quiet"
+        :disabled="busy"
+        @click="
+          authMode = authMode === 'login' ? 'register' : 'login';
+          status = '';
+        "
+      >
+        {{ authMode === "login" ? "注册账号" : "返回登录" }}
+      </button>
     </form>
-    <div v-if="view === 'workspace'" id="workspace">
-      <nav>
-        <label
-          >体检日期
-          <select v-model="selected" @change="show">
-            <option v-for="r in reports" :key="r.id" :value="String(r.id)">
-              {{ r.day }}
-            </option>
-          </select></label
+    <form v-if="view === 'password'" @submit.prevent="changePassword">
+      <button
+        type="button"
+        class="quiet back"
+        :disabled="busy"
+        @click="leaveAccountPage"
+      >
+        ← {{ accountReturnLabel }}
+      </button>
+      <h1>修改密码</h1>
+      <label
+        >当前密码<input
+          v-model="currentPassword"
+          type="password"
+          autocomplete="current-password"
+          required
+      /></label>
+      <label
+        >新密码<input
+          v-model="newPassword"
+          type="password"
+          autocomplete="new-password"
+          required
+      /></label>
+      <button :disabled="busy">保存新密码</button
+      ><button
+        type="button"
+        class="quiet"
+        :disabled="busy"
+        @click="leaveAccountPage"
+      >
+        取消
+      </button>
+    </form>
+    <section v-if="view === 'admin'" class="admin-panel">
+      <button type="button" class="quiet back" :disabled="busy" @click="leaveAccountPage">
+        ← {{ accountReturnLabel }}
+      </button>
+      <h1>账号审核</h1>
+      <p v-if="!accounts.length && !status">{{ busy ? "正在读取账号…" : "暂无账号。" }}</p>
+      <div v-for="account in accounts" :key="account.id" class="admin-row">
+        <span
+          >{{ account.username }} ·
+          {{
+            account.status === "pending"
+              ? "待审核"
+              : account.status === "approved"
+                ? "已通过"
+                : account.status === "rejected"
+                  ? "已拒绝"
+                  : account.status
+          }}</span
         >
-        <div>
-          <button @click="openImport">照片 / PDF 识别录入</button
+        <div v-if="account.status === 'pending'">
+          <button :disabled="busy" @click="review(account.id, 'approved')">
+            通过
+          </button>
+          <button
+            class="quiet"
+            :disabled="busy"
+            @click="review(account.id, 'rejected')"
+          >
+            拒绝
+          </button>
+        </div>
+      </div>
+      <button class="quiet" :disabled="busy" @click="leaveAccountPage">{{ accountReturnLabel }}</button>
+    </section>
+    <nav v-if="view === 'workspace' || view === 'standards'" class="workspace-sections" aria-label="工作台">
+      <div class="workspace-tabs">
+        <button type="button" :aria-current="view === 'workspace' ? 'page' : undefined"
+          @click="view !== 'workspace' && returnToWorkspace()">体检档案</button>
+        <button type="button" :aria-current="view === 'standards' ? 'page' : undefined"
+          @click="view !== 'standards' && openStandards()">指标标准库</button>
+      </div>
+      <details ref="accountMenu" class="account-menu" @keydown.esc.prevent="closeAccountMenu(true)">
+        <summary :title="member + ' · 账号与设置'">
+          <span class="account-name">{{ member }}</span>
+          <span>· {{ isAdmin ? "管理员" : "普通用户" }}</span>
+        </summary>
+        <div class="account-actions">
+          <button type="button" class="quiet" :disabled="busy" @click="openAccountPage('password')">修改密码</button>
+          <button v-if="isAdmin" type="button" class="quiet" :disabled="busy" @click="openAccountPage('admin')">账号审核</button>
+          <button type="button" class="quiet" :disabled="busy" @click="closeAccountMenu(); logout()">退出</button>
+        </div>
+      </details>
+    </nav>
+    <IndicatorStandards v-if="view === 'standards' || accountFromStandards" v-show="view === 'standards'" :admin="isAdmin" :reports="reports"
+      :providers="providers" :sex="selectedSex" :api="api" :save-standard="saveStandard" />
+    <div v-if="view === 'workspace'" id="workspace">
+      <nav class="workspace-toolbar">
+        <div class="toolbar-top">
+          <label
+            >体检日期
+            <select v-model="selected" @change="show">
+              <option v-for="r in reports" :key="r.id" :value="String(r.id)">
+                {{ r.day }}
+              </option>
+            </select></label
+          >
+        </div>
+        <div class="toolbar-actions">
+          <button @click="openImport()">照片 / PDF 识别录入</button
           ><button class="quiet" @click="openEditor()">手动录入</button
           ><button
             class="quiet"
@@ -283,9 +967,13 @@ const val = (x) => (x ? [x.value, x.unit].filter(Boolean).join(" ") : "—");
             编辑报告</button
           ><button class="quiet" :disabled="!selected || busy" @click="remove">
             删除报告</button
-          ><button :disabled="!report" @click="() => window.print()">
-            打印报告</button
-          ><button class="quiet" @click="() => location.reload()">退出</button>
+          ><button
+            class="quiet"
+            :disabled="!report"
+            @click="printReport"
+          >
+            打印报告
+          </button>
         </div>
       </nav>
       <article>
@@ -295,7 +983,7 @@ const val = (x) => (x ? [x.value, x.unit].filter(Boolean).join(" ") : "—");
           <div id="metadata">
             {{ member }}
             <template v-if="report"
-              >｜ {{ report.day }}
+              >｜ {{ report.day }} ｜ 体检人性别：{{ sexLabels[selectedSex] }}
               <template v-if="report.previousDay"
                 >｜ 对照日期 {{ report.previousDay }}</template
               ></template
@@ -343,19 +1031,40 @@ const val = (x) => (x ? [x.value, x.unit].filter(Boolean).join(" ") : "—");
                       ? ""
                       : item.delta + " " + (item.current?.unit || "")
                   }}
+                  <MetricTrend
+                    :reports="reports"
+                    :row="item"
+                    :day="report.day"
+                    :providers="providers"
+                    :api="api"
+                  />
                 </td>
               </tr>
-            </tbody>
-          </table></template
-        >
+            </tbody></table
+        ></template>
       </article>
     </div>
-    <form v-if="view === 'editor'" id="editor" @submit.prevent="save">
+    <form v-if="view === 'editor'" id="editor" :inert="busy" @submit.prevent="save">
+      <button
+        type="button"
+        class="quiet back"
+        :disabled="busy"
+        @click="closeEditor"
+      >
+        ← 返回档案
+      </button>
       <h1>{{ editing ? "编辑体检报告" : "录入体检报告" }}</h1>
       <label
         >体检日期<input v-model="day" type="date" :max="today()" required
       /></label>
-      <fieldset v-for="(metric, i) in metrics" :key="i">
+      <label>体检人性别
+        <select v-model="sex">
+          <option v-for="(label, value) in sexLabels" :key="value" :value="value">{{ label }}</option>
+        </select>
+      </label>
+      <p v-if="!editing"><template v-if="sameDayReport">当天已有报告（体检人性别：{{ sexLabels[reportSex(sameDayReport.sex)] }}）。</template>只填指标名称也可以保存。同日同名指标可补全空字段，相同内容会忽略，两边都填了但值不同时会提示冲突。</p>
+      <input ref="sourcePicker" type="file" hidden :accept="sourceFileTypes" @change="attachFile" />
+      <fieldset v-for="(metric, i) in metrics" :key="metric.key">
         <legend>指标 {{ i + 1 }}</legend>
         <label v-for="[key, title, hint] in fields" :key="key"
           >{{ title
@@ -363,24 +1072,32 @@ const val = (x) => (x ? [x.value, x.unit].filter(Boolean).join(" ") : "—");
             v-model="metric[key]"
             :placeholder="hint"
             maxlength="80"
-            :required="key === 'name' || key === 'value'" /></label
-        ><button
-          type="button"
-          class="quiet"
-          :disabled="metrics.length === 1"
-          @click="metrics.splice(i, 1)"
+          /></label
         >
-          移除这项
-        </button>
+        <div class="metric-source">
+          <label>指标来源
+            <select v-model="metric.sourceId" aria-label="指标来源">
+              <option :value="0">手动录入（无附件）</option>
+              <option v-for="item in availableSources" :key="item.id" :value="item.id">{{ item.name }}</option>
+            </select>
+          </label>
+          <SourceThumbnail v-if="sourceById.has(metric.sourceId)" :key="metric.sourceId"
+            :source="sourceById.get(metric.sourceId)" :thumbnail="previews.thumbnail"
+            @open="viewingSource = sourceById.get(metric.sourceId)" />
+          <button type="button" class="quiet" title="原件最大 8 MiB" @click="pickSource(metric)">添加照片 / PDF</button>
+          <button type="button" class="quiet remove-metric" @click="askRemove(metric)">移除这项</button>
+        </div>
       </fieldset>
+      <p v-if="!metrics.length">{{ editing ? '当前没有可见指标。可更改体检人性别后保存。要删除整份报告，请返回档案。' : '至少添加一项指标后可保存。' }}</p>
       <button
         type="button"
         class="quiet"
         :disabled="metrics.length >= 250"
-        @click="metrics.push({ name: '', value: '', unit: '', reference: '' })"
+        @click="metrics.push(metricRow())"
       >
         ＋ 添加指标
       </button>
+      <button type="button" class="quiet" :disabled="metrics.length >= 250" @click="openImport(true)">继续识别文件</button>
       <div class="actions">
         <button :disabled="busy">保存报告</button
         ><button
@@ -393,41 +1110,78 @@ const val = (x) => (x ? [x.value, x.unit].filter(Boolean).join(" ") : "—");
         </button>
       </div>
     </form>
+    <SourceViewer v-if="view === 'editor' && viewingSource" :key="viewingSource.id"
+      :source="viewingSource" :api="api" @close="viewingSource = null" />
+    <dialog v-if="removeTarget" ref="removalDialog" class="remove-dialog" aria-labelledby="remove-title"
+      @close="removeTarget = null">
+      <h2 id="remove-title">移除{{ removeTarget.name ? '「' + removeTarget.name + '」' : '指标' }}</h2>
+      <p v-if="removalSource">来源文件「{{ removalSource.name }}」关联了 {{ removalCount }} 项指标。</p>
+      <p>更改将在保存报告后生效。</p>
+      <div>
+        <button type="button" class="quiet" autofocus @click="removalDialog.close()">取消</button>
+        <button type="button" @click="removeMetrics(false)">仅移除这一项</button>
+        <button v-if="removalSource" type="button" @click="removeMetrics(true)">移除此文件的全部 {{ removalCount }} 项</button>
+      </div>
+    </dialog>
     <form v-if="view === 'import'" id="importer" @submit.prevent="recognize">
+      <button
+        type="button"
+        class="quiet back"
+        @click="leaveImport"
+      >
+        ← {{ appendImport ? '返回编辑' : '返回档案' }}
+      </button>
       <h1>识别体检报告</h1>
       <label
-        >报告照片或 PDF（单份最多 8 MB）<input
+        >文件用途<select v-model="fileKind" @change="prepareFile(false)">
+          <option value="report">常规报告（尽量压缩到 100 KB 左右）</option>
+          <option value="imaging">单独上传 CT / 核磁图片（保留原件）</option>
+        </select></label
+      >
+      <label
+        >选择报告照片或 PDF（原件最大 8 MiB）<input
           type="file"
-          accept="image/jpeg,image/png,image/webp,application/pdf"
-          :disabled="reading"
-          @change="read" /></label
-      ><label
-        >核对将要发送的文字<textarea
+          :accept="sourceFileTypes"
+          @change="read"
+      /></label>
+      <p v-if="selectedFile">
+        原文件：{{ selectedFile.name }} · {{ fileSize(selectedFile.size)
+        }}<template v-if="uploadFile"
+          >；发送文件：{{ fileSize(uploadFile.size) }}</template
+        >
+      </p>
+      <p>
+        本机识别的文字仅供预览，不会发送；无论文字是否读取成功，确认后将发送所选文件。
+      </p>
+      <p>保存报告时，指标将关联所选原件。</p>
+      <label
+        >本机识别文字（仅预览）<textarea
           v-model="source"
           rows="12"
-          :readonly="reading"
-          placeholder="选择文件读取文字，或直接粘贴报告。可先删除姓名等个人信息。"
+          readonly
+          placeholder="文字读取失败时也可继续上传文件。"
         ></textarea></label
       ><label
         >识别模型
         <select v-model="provider">
-          <option v-for="p in providers" :key="p">{{ p }}</option>
+          <option v-for="p in documentProviders" :key="p">{{ p }}</option>
         </select></label
       >
+      <p v-if="!documentProviders.length">
+        尚未配置支持文件识别的模型线路，请联系管理员。
+      </p>
       <p>每份独立解析两次，有分歧时再核对一次。每位成员每天最多调用 12 次。</p>
       <label
         ><input v-model="consent" type="checkbox" required />
-        同意将上方文字发送给所选模型</label
-      ><button :disabled="reading">开始识别</button
+        已核对上方文字和文件，同意将文件发送给所选模型</label
+      ><button :disabled="reading || !uploadFile || !documentProviders.length">
+        开始识别</button
       ><button
         type="button"
         class="quiet"
-        @click="
-          cancel();
-          closeEditor();
-        "
+        @click="leaveImport"
       >
-        取消录入
+        {{ appendImport ? '取消本次识别' : '取消录入' }}
       </button>
     </form>
     <p id="status" role="status">{{ status }}</p>

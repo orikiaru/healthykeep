@@ -7,11 +7,22 @@ rpcdata ReportMetric json {
 rpcdata ReportDraft json {
     0 [json day] string sDay;
     1 [json metrics] vector<ReportMetric> vMetrics;
+    2 [json sex] string sSex;
+}
+rpcdata ReportWriteMetric json {
+    0 [json name] string sName;
+    1 [json value] string sValue;
+    2 [json unit] string sUnit;
+    3 [json reference] string sReference;
+    4 [json sourceId] uint64_t iSourceId;
 }
 rpcdata ReportWrite json {
     0 [json day] string sDay;
-    1 [json metrics] vector<ReportMetric> vMetrics;
+    1 [json metrics] vector<ReportWriteMetric> vMetrics;
     2 [json revision] uint32_t iRevision;
+    3 [json sex] string sSex;
+    4 [json removeSourceIds] vector<uint64_t> vRemoveSourceIds;
+    5 [json visibilityVersion] string sVisibilityVersion;
 }
 rpcdata ModelSelection json {
     0 [json provider] string sProvider;
@@ -40,6 +51,7 @@ rpcdata IndicatorRule json {
     3 [json units] vector<string> vUnits;
     4 [json aliases] vector<string> vAliases;
     5 [json policy] string sPolicy;
+    6 [json sexScope] string sSexScope;
 }
 rpcdata ParsedReading json {
     0 [json kind] string sKind;
@@ -48,24 +60,52 @@ rpcdata ParsedReading json {
     3 [json systolic] string sSystolic;
     4 [json diastolic] string sDiastolic;
 }
-rpcdata ArchivedMetric json {
-    0 [json code] string sCode;
-    1 [json name] string sName;
-    2 [json value] string sValue;
-    3 [json unit] string sUnit;
-    4 [json reference] string sReference;
-    5 [json parsed] ParsedReading stParsed;
+rpcdata ArchivedMetric json db(report_metrics) {
+    0 [json code] [db code] string sCode;
+    1 [json name] [db name] string sName;
+    2 [json value] [db value] string sValue;
+    3 [json unit] [db unit] string sUnit;
+    4 [json reference] [db reference] string sReference;
+    5 [json parsed] [db parsed] ParsedReading stParsed;
+    6 [json sourceId] [db source_id] uint64_t iSourceId;
+    7 [json sexRestricted] [nodb] bool bSexRestricted;
+    8 [nojson] [db report_id] [dbkey] uint64_t iReportId;
+    9 [nojson] [db pos] [dbkey] uint32_t iPos;
+    index idx_metric_source(iSourceId);
 }
-rpcdata ArchivedReport json {
+rpcdata ReportSource json {
     0 [json id] uint64_t iId;
-    1 [json day] string sDay;
-    2 [json revision] uint32_t iRevision;
-    3 [json metrics] vector<ArchivedMetric> vMetrics;
+    1 [json name] string sName;
+    2 [json mimeType] string sMimeType;
+    3 [json hasThumbnail] bool bHasThumbnail;
+    4 [json metricCount] uint32_t iMetricCount;
+}
+rpcdata SourceUploadResult json {
+    0 [json sourceId] uint64_t iSourceId;
+    1 [json hasThumbnail] bool bHasThumbnail;
+}
+rpcdata SourceThumbnailResult json {
+    0 [json saved] bool bSaved;
+}
+rpcdata SourceDeleteResult json {
+    0 [json deleted] bool bDeleted;
+}
+rpcdata ArchivedReport json db(reports) {
+    0 [json id] [db id] [dbkey, autoincrement] uint64_t iId;
+    1 [json day] [db day] [dbtype CHAR 10] string sDay;
+    2 [json revision] [db revision] uint32_t iRevision;
+    3 [json metrics] [nodb] vector<ArchivedMetric> vMetrics;
+    4 [json sources] [nodb] vector<ReportSource> vSources;
+    5 [json sex] [db sex] [dbtype VARCHAR 8] string sSex;
+    6 [json visibilityVersion] [nodb] string sVisibilityVersion;
+    7 [nojson] [db member] uint64_t iMember;
+    uniqueindex uq_member_day(iMember,sDay);
 }
 rpcdata ImportResult json {
     0 [json day] string sDay;
     1 [json metrics] vector<ReportMetric> vMetrics;
     2 [json attempts] uint32_t iAttempts;
+    3 [json sex] string sSex;
 }
 rpcdata SummaryResult json {
     0 [json summary] string sSummary;
@@ -73,4 +113,137 @@ rpcdata SummaryResult json {
 }
 rpcdata ReportRevision json {
     0 [json revision] uint32_t iRevision;
+}
+rpcdata AccountCredentials json {
+    0 [json username] string sUsername;
+    1 [json password] string sPassword;
+}
+rpcdata AccountReview json {
+    0 [json id] uint64_t iId;
+    1 [json status] string sStatus;
+}
+rpcdata PasswordChange json {
+    0 [json currentPassword] string sCurrentPassword;
+    1 [json newPassword] string sNewPassword;
+}
+rpcdata AccountStatus json {
+    0 [json status] string sStatus;
+}
+rpcdata LoginResult json {
+    0 [json token] string sToken;
+    1 [json admin] bool bIsAdmin;
+}
+rpcdata LogoutResult json {
+    0 [json revoked] bool bRevoked;
+}
+rpcdata PasswordChangeResult json {
+    0 [json changed] bool bChanged;
+}
+rpcdata ReviewableAccount json {
+    0 [json id] uint64_t iMemberId;
+    1 [json username] string sUsername;
+    2 [json status] string sStatus;
+}
+rpcdata AccountList json {
+    0 [json accounts] vector<ReviewableAccount> vAccounts;
+}
+rpcdata MetricComparison json {
+    0 [json name] string sName;
+    1 [json section] string sSection;
+    2 [json current] ArchivedMetric stCurrent;
+    3 [json previous] ArchivedMetric stPrevious;
+    4 [json flag] string sFlag;
+    5 [json delta] string sDelta;
+    6 [json note] string sNote;
+    7 [json policy] string sPolicy;
+}
+rpcdata ArchiveResult json {
+    0 [json member] string sMember;
+    1 [json admin] bool bIsAdmin;
+    2 [json providers] vector<string> vProviders;
+    3 [json reports] vector<ArchivedReport> vReports;
+    4 [json comparison] vector<MetricComparison> vComparison;
+    5 [json documentProviders] vector<string> vDocumentProviders;
+}
+rpcdata ReportResult json {
+    0 [json day] string sDay;
+    1 [json previousDay] string sPreviousDay;
+    2 [json rows] vector<MetricComparison> vRows;
+    3 [json sex] string sSex;
+}
+rpcdata SaveReportResult json {
+    0 [json saved] bool bSaved;
+    1 [json added] uint32_t iAdded;
+    2 [json ignored] uint32_t iIgnored;
+    3 [json updated] uint32_t iUpdated;
+}
+rpcdata DeleteReportResult json {
+    0 [json deleted] bool bDeleted;
+}
+rpcdata MetricTrendRequest json {
+    0 [json code] string sCode;
+    1 [json throughDay] string sThroughDay;
+    2 [json provider] string sProvider;
+    3 [json consent] bool bConsent;
+}
+rpcdata MetricTrendObservation json {
+    0 [json day] string sDay;
+    1 [json value] string sValue;
+    2 [json unit] string sUnit;
+    3 [json reference] string sReference;
+}
+rpcdata MetricTrendFacts json {
+    0 [json name] string sName;
+    1 [json observations] vector<MetricTrendObservation> vObservations;
+}
+rpcdata MetricStandard json {
+    0 [json code] string sCode;
+    1 [json group] string sGroup;
+    2 [json name] string sName;
+    3 [json units] vector<string> vUnits;
+    4 [json keywords] vector<string> vKeywords;
+    5 [json policy] string sPolicy;
+    6 [json editableKeywords] vector<string> vEditableKeywords;
+    7 [json sexScope] string sSexScope;
+}
+rpcdata StandardCatalogResult json {
+    0 [json standards] vector<MetricStandard> vStandards;
+}
+rpcdata StandardWrite json {
+    0 [json code] string sCode;
+    1 [json group] string sGroup;
+    2 [json name] string sName;
+    3 [json units] vector<string> vUnits;
+    4 [json keywords] vector<string> vKeywords;
+    5 [json policy] string sPolicy;
+    6 [json removeKeywords] vector<string> vRemoveKeywords;
+    7 [json sexScope] string sSexScope;
+}
+rpcdata StandardSuggestionRequest json {
+    0 [json name] string sName;
+    1 [json unit] string sUnit;
+    2 [json provider] string sProvider;
+    3 [json consent] bool bConsent;
+    4 [json sex] string sSex;
+}
+rpcdata StandardSuggestion json {
+    0 [json code] string sCode;
+    1 [json group] string sGroup;
+    2 [json name] string sName;
+    3 [json keyword] string sKeyword;
+    4 [json sexScope] string sSexScope;
+}
+rpcdata StandardMatchFacts json {
+    0 [json keyword] string sKeyword;
+    1 [json unit] string sUnit;
+    2 [json standards] vector<MetricStandard> vStandards;
+    3 [json sex] string sSex;
+}
+rpcdata ModelPromptConfig json {
+    0 [json version] uint32_t iVersion;
+    1 [json transcription] vector<string> vTranscription;
+    2 [json conflictReview] vector<string> vConflictReview;
+    3 [json summary] vector<string> vSummary;
+    4 [json trend] vector<string> vTrend;
+    5 [json standardMatching] vector<string> vStandardMatching;
 }

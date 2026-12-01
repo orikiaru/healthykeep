@@ -848,12 +848,13 @@
   },
   {
     "code": "肿瘤标志物/前列腺特异性抗原",
+    "sexScope": "male",
     "name": "前列腺特异性抗原",
     "section": "肿瘤标志物",
     "units": [
       "ng/mL"
     ],
-    "aliases": [],
+    "aliases": ["PSA", "前列腺特异抗原"],
     "policy": "numeric"
   },
   {
@@ -1118,12 +1119,31 @@
   },
   {
     "code": "外科/前列腺",
+    "sexScope": "male",
     "name": "前列腺",
     "section": "外科",
     "units": [
       ""
     ],
     "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "妇科/子宫",
+    "name": "子宫",
+    "section": "妇科",
+    "sexScope": "female",
+    "units": [""],
+    "aliases": [],
+    "policy": "qualitative"
+  },
+  {
+    "code": "妇科/宫颈细胞学检查",
+    "name": "宫颈细胞学检查",
+    "section": "妇科",
+    "sexScope": "female",
+    "units": [""],
+    "aliases": ["宫颈细胞学"],
     "policy": "qualitative"
   },
   {

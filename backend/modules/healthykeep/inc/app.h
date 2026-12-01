@@ -4,6 +4,13 @@
 #include <stdexcept>
 #include <string>
 
+struct ServiceStatus
+{
+	int32_t iCode = 0;
+	std::string sErrMsg;
+	static ServiceStatus FromException(const std::exception& stError);
+};
+
 class RequestError : public std::runtime_error
 {
   public:
@@ -16,6 +23,12 @@ class ReportText
 {
   public:
 	static std::string Trim(std::string sText);
+};
+
+class ReportFile
+{
+  public:
+	static void Validate(const std::string& sMimeType, const std::string& sBytes);
 };
 
 class ServiceSettings

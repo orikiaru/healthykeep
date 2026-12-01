@@ -1,10 +1,16 @@
 #include "app.h"
 #include "oi_timer_helper.h"
 #include <openssl/evp.h>
-#include <chrono>
 #include <cstdlib>
-#include <ctime>
-#include <regex>
+
+ServiceStatus ServiceStatus::FromException(const std::exception& stError)
+{
+	if (const auto* pError = dynamic_cast<const RequestError*>(&stError))
+	{
+		return {pError->iStatus, pError->what()};
+	}
+	return {500, "服务暂时无法完成请求"};
+}
 
 RequestError::RequestError(int32_t iStatusLocal, const std::string& sMessage)
     : std::runtime_error(sMessage), iStatus(iStatusLocal)
@@ -27,6 +33,19 @@ std::string ServiceSettings::Environment(const char* pName, const std::string& s
 		return sDefault;
 	}
 	return pValue;
+}
+
+void ReportFile::Validate(const std::string& sMimeType, const std::string& sBytes)
+{
+	RequestError::Check(!sBytes.empty(), 400, "文件为空");
+	RequestError::Check(sBytes.size() <= 8 * 1024 * 1024, 413, "文件超过 8 MiB");
+	const bool bSupported = sMimeType == "application/pdf" || sMimeType == "image/jpeg" || sMimeType == "image/png" || sMimeType == "image/webp";
+	RequestError::Check(bSupported, 415, "请选择 PDF、JPEG、PNG 或 WebP 文件");
+	const bool bMatches = (sMimeType == "application/pdf" && sBytes.starts_with("%PDF-")) ||
+	                      (sMimeType == "image/jpeg" && sBytes.starts_with("\xff\xd8\xff")) ||
+	                      (sMimeType == "image/png" && sBytes.starts_with("\x89PNG\r\n\x1a\n")) ||
+	                      (sMimeType == "image/webp" && sBytes.size() >= 12 && sBytes.starts_with("RIFF") && sBytes.compare(8, 4, "WEBP") == 0);
+	RequestError::Check(bMatches, 400, "文件内容与类型不符");
 }
 
 std::string ReportText::Trim(std::string sText)
@@ -60,22 +79,19 @@ std::string MemberCredential::Digest(const std::string& sInput)
 
 std::string ReportDate::Today()
 {
-	const auto stLocalTime = OI::Timer::GetLocalTime();
-	char vDate[16]{};
-	std::strftime(vDate, sizeof(vDate), "%Y-%m-%d", &stLocalTime);
-	return vDate;
+	// 报告日期上限和模型每日额度都按北京时间零点切换。
+	constexpr int64_t iChinaOffsetSeconds = 8 * 60 * 60;
+	const auto sDay = OI::Timer::FormatUnixSeconds(OI::Timer::Shift(OI::Timer::GetTime(), iChinaOffsetSeconds), "%F");
+	RequestError::Check(sDay.has_value(), 500, "无法读取当前日期");
+	return *sDay;
 }
 
 bool ReportDate::Valid(const std::string& sDay)
 {
-	static const std::regex stDatePattern("[0-9]{4}-[0-9]{2}-[0-9]{2}");
-	if (!std::regex_match(sDay, stDatePattern) || sDay > Today())
+	if (sDay.size() != 10)
 	{
 		return false;
 	}
-	const int iYear = std::stoi(sDay.substr(0, 4));
-	const unsigned iMonth = std::stoul(sDay.substr(5, 2));
-	const unsigned iDay = std::stoul(sDay.substr(8, 2));
-	const auto stDate = std::chrono::year(iYear) / std::chrono::month(iMonth) / std::chrono::day(iDay);
-	return iYear > 0 && stDate.ok();
+	const auto iDay = OI::Timer::ParseUnixSeconds(sDay, "%F");
+	return iDay && OI::Timer::FormatUnixSeconds(*iDay, "%F") == sDay && sDay <= Today();
 }
