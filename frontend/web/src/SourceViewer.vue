@@ -7,7 +7,8 @@ defineEmits(["close"]);
 const dialog = ref(null), pageContainer = ref(null), originalUrl = ref(""), page = ref(1), total = ref(0);
 const loading = ref(true), error = ref(""), zoom = ref(false);
 const controller = new AbortController();
-const split = props.source.mimeType === "application/pdf" && "sourcePage" in props.source;
+const split = props.source.mimeType === "application/pdf" && !props.source.file && props.source.id > 0;
+const recentPages = new Map();
 const sourcePage = ref(split ? Number(props.source.sourcePage || 1) : 0);
 async function browsePage(number) {
   documentHandle?.close();
@@ -60,8 +61,11 @@ async function openOriginal() {
   try {
     if (split) {
       stage.value = "正在下载第 " + sourcePage.value + " 页…";
-      preview ||= await props.api("/api/report/source?id=" + props.source.id + "&page=" + sourcePage.value,
+      preview = recentPages.get(sourcePage.value) || await props.api("/api/report/source?id=" + props.source.id + "&page=" + sourcePage.value,
         {signal:controller.signal}, "blob");
+      recentPages.delete(sourcePage.value);
+      recentPages.set(sourcePage.value, preview);
+      if (recentPages.size > 3) recentPages.delete(recentPages.keys().next().value);
     } else if (!original) {
       stage.value = "正在下载原件…";
       original = props.source.file || await props.api("/api/report/source?id=" + props.source.id,
@@ -105,7 +109,7 @@ onBeforeUnmount(() => {
       <a v-if="originalUrl" :href="originalUrl" :download="source.name">下载原件</a>
       <button v-else-if="sourcePage" type="button" class="quiet" :disabled="loading" @click="downloadOriginal">下载完整原件</button>
       <template v-if="split">
-        <span v-if="!source.sourcePage">该指标未记录来源页码</span>
+        <span v-if="'sourcePage' in source && !source.sourcePage">该指标未记录来源页码</span>
         <button type="button" class="quiet" :disabled="loading || sourcePage <= 1" @click="browsePage(sourcePage - 1)">上一页</button>
         <span aria-live="polite">第 {{ sourcePage }} 页</span>
         <button type="button" class="quiet" :disabled="loading || !total" @click="browsePage(sourcePage + 1)">下一页</button>

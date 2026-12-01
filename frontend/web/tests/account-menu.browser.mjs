@@ -213,9 +213,11 @@ describe("工作台账号菜单", () => {
       await mockAccountApi(page, "member", false);
       await page.route("**/api/archive", route => route.fulfill({json:{member:"member",reports:[report],providers:[]}}));
       await page.route("**/api/report?*", route => route.fulfill({json:{day:report.day,rows:[{name:metric.name,current:metric,delta:null}]}}));
+      let completeFetches = 0, pageFetches = 0;
       let interruptDownload = true;
-      await page.route("**/api/report/source?id=43",route => route.fulfill({contentType:"application/pdf",body}));
+      await page.route("**/api/report/source?id=43",route => { ++completeFetches; return route.fulfill({contentType:"application/pdf",body}); });
       await page.route("**/api/report/source?id=43&page=*", route => {
+        ++pageFetches;
         if (interruptDownload) {
           interruptDownload = false;
           return route.abort("connectionreset");
@@ -232,6 +234,11 @@ describe("工作台账号菜单", () => {
       await page.getByLabel("PDF 第 1 页",{exact:true}).waitFor();
       await page.getByRole("button",{name:"下一页"}).click();
       await page.getByLabel("PDF 第 2 页",{exact:true}).waitFor();
+      const beforeBack = pageFetches;
+      await page.getByRole("button",{name:"上一页"}).click();
+      await page.getByLabel("PDF 第 1 页",{exact:true}).waitFor();
+      assert.equal(pageFetches,beforeBack);
+      assert.equal(completeFetches,0);
       const pending = page.waitForEvent("download");
       await page.getByRole("button",{name:"下载完整原件"}).click();
       const download = await pending;
@@ -240,7 +247,8 @@ describe("工作台账号菜单", () => {
       await page.getByRole("button",{name:"关闭",exact:true}).click();
       await page.getByText(/本次报告的导入原件/).click();
       await page.getByRole("button",{name:/血常规原件.pdf · 查看与下载/}).click();
-      await page.getByText("第 1 / 2 页").waitFor();
+      await page.getByLabel("PDF 第 1 页",{exact:true}).waitFor();
+      assert.equal(completeFetches,1);
       await page.getByRole("button",{name:"关闭",exact:true}).click();
       metric.sourcePage = 2;
       let originalRequests = 0;
@@ -273,7 +281,12 @@ describe("工作台账号菜单", () => {
       await mockAccountApi(page,"member",false);
       const source = {id:43,name:"待确认血常规.pdf",mimeType:"application/pdf"};
       const draft = {day:"2023-11-26",sex:"unknown",metrics:[{name:"白细胞",value:"5",unit:"10^9/L",reference:""}]};
-      let submission;
+      let submission, releaseArchive;
+      const gate = new Promise(resolve => { releaseArchive = resolve; });
+      await page.route("**/api/archive",async route => {
+        if (submission) await gate;
+        return route.fulfill({json:{member:"member",reports:[],providers:[]}});
+      });
       await page.route("**/api/import/pending",route => route.fulfill({json:{sources:submission ? [] : [source]}}));
       await page.route("**/api/import/pending?id=43",route => route.fulfill({json:draft}));
       await page.route("**/api/reports",route => {
@@ -288,6 +301,8 @@ describe("工作台账号菜单", () => {
       assert.equal(await page.getByLabel("指标来源").inputValue(),"43");
       assert.equal(await page.getByLabel("体检日期").inputValue(),"2023-11-26");
       await page.getByRole("button",{name:"保存报告"}).click();
+      await page.getByText("报告已保存，正在刷新档案…",{exact:true}).waitFor();
+      releaseArchive();
       await page.getByRole("heading",{name:"健康体检报告"}).waitFor();
       assert.deepEqual(submission.confirmDraftIds,[43]);
       assert.equal(submission.metrics[0].sourceId,43);

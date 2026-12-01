@@ -10,6 +10,7 @@ import {
 } from "./remember.js";
 import { Capacitor } from "@capacitor/core";
 import { prepareReportFile } from "./report-compression.js";
+import {readRecord} from "./read-record.js";
 import {readRecognition} from "./recognition-stream.js";
 import RecognitionProgress from "./RecognitionProgress.vue";
 import ModelKeys from "./ModelKeys.vue";
@@ -672,13 +673,33 @@ async function save() {
         ? "新增 " + result.added + " 项，补全 " + result.updated + " 项，忽略 " + result.ignored + " 项重复指标。"
         : "报告无变化，忽略 " + result.ignored + " 项重复指标。";
     }
-    const a = await api("/api/archive");
     if (access.value !== token) return;
-    reports.value = a.reports;
-    const savedReport = a.reports.find(r => r.day === savedDay);
-    if (savedReport) selected.value = String(savedReport.id);
-    await closeEditor();
-    if (access.value === token) status.value = savedMessage + (status.value ? " 报告详情加载失败：" + status.value : "");
+    status.value = "报告已保存，正在刷新档案…";
+    const knownId = editing.value?.id || reports.value.find(r => r.day === savedDay)?.id;
+    const refresh = new AbortController();
+    const readDetail = id => readRecord(api,"/api/report?id=" + encodeURIComponent(id),refresh.signal)
+      .then(value => ({value}), error => ({error}));
+    // A new date gets its report ID from the refreshed archive.
+    const detail = knownId ? readDetail(knownId) : null;
+    try {
+      const archive = await readRecord(api,"/api/archive",refresh.signal);
+      if (access.value !== token) return;
+      reports.value = archive.reports;
+      const savedReport = archive.reports.find(r => r.day === savedDay);
+      selected.value = String(savedReport?.id || archive.reports[0]?.id || "");
+      clearEditor();
+      report.value = null;
+      view.value = "workspace";
+      const version = ++generation;
+      status.value = savedMessage;
+      if (selected.value) {
+        const response = await (detail && String(knownId) === selected.value ? detail : readDetail(selected.value));
+        if (version === generation && access.value === token && view.value === "workspace") {
+          if (response.error) status.value = savedMessage + " 报告详情加载失败：" + response.error.message;
+          else report.value = response.value;
+        }
+      }
+    } finally { refresh.abort(); }
   } catch (e) {
     if (access.value !== token) return;
     if (savedMessage) {
