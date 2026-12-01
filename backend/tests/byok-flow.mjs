@@ -267,8 +267,8 @@ try {
   await call("GET",pendingPath,returned,undefined,404);
   assert.ok((await call("GET","/api/archive",returned)).data().reports.find(r => r.day === confirmation.day).sources.some(s => s.id === sourceId));
   await call("DELETE", dsPath, refreshed);
-  assert.ok(!(await call("GET","/api/archive",refreshed)).data().documentProviders.includes("DeepSeek"));
-  assert.equal((await document("image/png",png,refreshed)).status,400);
+  assert.ok((await call("GET","/api/archive",refreshed)).data().documentProviders.includes("DeepSeek"));
+  assert.equal((await document("image/png",png,refreshed)).status,429);
   const failed = await fetch("https://localhost:" + tlsPort + "/api/import/draft", {method:"POST",
     headers:{Accept:"text/event-stream",Authorization:"Bearer " + refreshed,"Content-Type":"application/json"},
     body:JSON.stringify({provider:"GPT",consent:true,text:"error429"})});

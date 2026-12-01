@@ -1,15 +1,16 @@
 #include "auth.h"
 #include "model_service.h"
 #include "oi_http_json.h"
-#include <curl/curl.h>
 #include <cstdio>
-#include <memory>
 
 OI::Coro::TaskResult<std::string> ModelService::UploadDeepSeekPdf(const std::string& sUrl, const std::string& sKey, const std::string& sFile)
 {
 	OI::Http::Request stRequest;
 	stRequest.sMethod = "POST";
-	stRequest.vHeaders.emplace_back("Authorization", "Bearer " + sKey);
+	if (!sKey.empty())
+	{
+		stRequest.vHeaders.emplace_back("Authorization", "Bearer " + sKey);
+	}
 	// Encode the framing separately so an 8 MiB PDF plus MIME headers still fits.
 	std::string sBoundary;
 	do
@@ -35,6 +36,7 @@ OI::Coro::TaskResult<std::string> ModelService::UploadDeepSeekPdf(const std::str
 	RequestError::Check(stResponse.iCode == OI_OK, 502, "DeepSeek PDF 上传连接失败");
 	if (stResponse.iStatus < 200 || stResponse.iStatus >= 300)
 	{
+		RequestError::Check(!sKey.empty(), 502, "平台 PDF 上传或解析失败");
 		throw ModelResponseError(stResponse, sKey);
 	}
 	Json::Value stFile;
@@ -44,46 +46,19 @@ OI::Coro::TaskResult<std::string> ModelService::UploadDeepSeekPdf(const std::str
 	co_return sId;
 }
 
-// The framework HTTP client supports GET and POST. Drive libcurl DELETE on the same event loop.
 OI::Coro::Task ModelService::DeleteDeepSeekPdf(std::string sUrl, const std::string& sKey)
 {
-	std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> pCall(curl_easy_init(), curl_easy_cleanup);
-	std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> pMulti(curl_multi_init(), curl_multi_cleanup);
-	const auto sAuth = "Authorization: Bearer " + sKey;
-	std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> pHeaders(curl_slist_append(nullptr, sAuth.c_str()), curl_slist_free_all);
-	if (!pCall || !pMulti || !pHeaders)
+	OI::Http::Request stRequest;
+	stRequest.sMethod = "DELETE";
+	if (!sKey.empty())
 	{
-		std::fputs("DeepSeek PDF cleanup unavailable; file expiry requested\n", stderr);
-		co_return;
+		stRequest.vHeaders.emplace_back("Authorization", "Bearer " + sKey);
 	}
-	const auto sCa = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_CA");
-	auto fnDiscard = [](char*, size_t iSize, size_t iCount, void*) -> size_t
+	OI::Http::ClientOptions stOptions;
+	stOptions.sCaFile = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_CA");
+	const auto stResponse = co_await OI::Http::Client::SendUrl(sUrl, stRequest, stOptions);
+	if (stResponse.iCode != OI_OK || ((stResponse.iStatus < 200 || stResponse.iStatus >= 300) && stResponse.iStatus != 404))
 	{
-		return iSize * iCount;
-	};
-	curl_easy_setopt(pCall.get(), CURLOPT_URL, sUrl.c_str());
-	curl_easy_setopt(pCall.get(), CURLOPT_CUSTOMREQUEST, "DELETE");
-	curl_easy_setopt(pCall.get(), CURLOPT_HTTPHEADER, pHeaders.get());
-	curl_easy_setopt(pCall.get(), CURLOPT_NOSIGNAL, 1L);
-	curl_easy_setopt(pCall.get(), CURLOPT_TIMEOUT_MS, 5000L);
-	curl_easy_setopt(pCall.get(), CURLOPT_WRITEFUNCTION, +fnDiscard);
-	if (!sCa.empty())
-	{
-		curl_easy_setopt(pCall.get(), CURLOPT_CAINFO, sCa.c_str());
-	}
-	long iStatus = 0;
-	if (curl_multi_add_handle(pMulti.get(), pCall.get()) == CURLM_OK)
-	{
-		int iRunning = 0;
-		while (curl_multi_perform(pMulti.get(), &iRunning) == CURLM_OK && iRunning > 0)
-		{
-			co_await OI::Coro::yield(25);
-		}
-		curl_easy_getinfo(pCall.get(), CURLINFO_RESPONSE_CODE, &iStatus);
-		curl_multi_remove_handle(pMulti.get(), pCall.get());
-	}
-	if ((iStatus < 200 || iStatus >= 300) && iStatus != 404)
-	{
-		std::fprintf(stderr, "DeepSeek PDF cleanup HTTP %ld; file expiry requested\n", iStatus);
+		std::fprintf(stderr, "DeepSeek PDF cleanup transport %d HTTP %d; file expiry requested\n", stResponse.iCode, stResponse.iStatus);
 	}
 }

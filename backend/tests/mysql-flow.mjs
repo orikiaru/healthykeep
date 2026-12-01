@@ -321,9 +321,34 @@ async function sendDocument(data, mime, consent = true) {
     method: 'POST', headers:{Authorization:'Bearer ' + bob, 'Content-Type':mime}, body:data,
   });
 }
+const nativeCalls = [];
+let nativePdf;
 const relay=http.createServer(async(req,res)=>{
   const chunks=[];
   for await (const chunk of req) chunks.push(chunk);
+  if (req.url.startsWith('/deepseek/')) {
+    assert.equal(req.headers.authorization, undefined);
+    nativeCalls.push(req.method + ' ' + req.url);
+    res.setHeader('Content-Type','application/json');
+    const bytes = Buffer.concat(chunks);
+    if (req.url === '/deepseek/files' && req.method === 'POST') {
+      const form = await new Response(bytes,{headers:{'Content-Type':req.headers['content-type']}}).formData();
+      assert.ok(Buffer.from(await form.get('file').arrayBuffer()).equals(nativePdf));
+      assert.equal(form.get('purpose'),'rich_layout_recognition');
+      return res.end(JSON.stringify({id:'file-platform-fixture'}));
+    }
+    if (req.method === 'DELETE') {
+      assert.equal(bytes.length,0);
+      assert.equal(req.url,'/deepseek/files/file-platform-fixture');
+      return res.end('{}');
+    }
+    assert.equal(req.url,'/deepseek/chat/completions');
+    const input = JSON.parse(bytes);
+    assert.equal(input.model,'deepseek-flash');
+    assert.deepEqual(input.messages[1].content[0],{type:'file',file_id:'file-platform-fixture'});
+    const content = JSON.stringify({day:'2025-01-01',sex:'unknown',metrics:[metric('62')]});
+    return res.end(JSON.stringify({choices:[{message:{content}}]}));
+  }
   const request=JSON.parse(Buffer.concat(chunks));
   assert.equal(req.url,'/v1/chat/completions');
   assert.equal(req.headers.authorization,undefined);
@@ -539,6 +564,26 @@ try {
   // The seven-digit xref offset adds four characters relative to the tiny PDF.
   const largePdf = samplePdf(max - samplePdf(max).length + max);
   assert.equal(largePdf.length,max);
+  nativePdf = largePdf;
+  const platformPdf = (token,body) => fetch(base + '/api/import/draft?provider=DeepSeek&consent=true',{
+    method:'POST',headers:{Authorization:'Bearer ' + token,'Content-Type':'application/pdf'},body
+  });
+  assert.equal((await platformPdf(alice,pdf)).status,429);
+  const oversizedStatus = await new Promise((resolve,reject) => {
+    const req = http.request(base + '/api/import/draft?provider=DeepSeek&consent=true',{
+      method:'POST',headers:{Authorization:'Bearer ' + contextToken,'Content-Type':'application/pdf','Content-Length':max+1}
+    }, res => { res.resume(); resolve(res.statusCode); });
+    req.on('error',reject);
+    req.setTimeout(5000,() => req.destroy(new Error('未及时拒绝超限 PDF')));
+    req.end();
+  });
+  assert.equal(oversizedStatus,413);
+  assert.deepEqual(nativeCalls,[]);
+  const nativeResult = await platformPdf(contextToken,largePdf);
+  assert.equal(nativeResult.status,200,await nativeResult.clone().text());
+  assert.equal((await nativeResult.json()).attempts,2);
+  assert.deepEqual(nativeCalls,['POST /deepseek/files','POST /deepseek/chat/completions',
+    'POST /deepseek/chat/completions','DELETE /deepseek/files/file-platform-fixture']);
   for (const fixture of [{mime:'application/pdf',data:pdf,retry:true},{mime:'image/png',data:png},{mime:'application/pdf',data:largePdf}]) {
     documentFixture = fixture;
     documentCalls = 0;

@@ -116,6 +116,7 @@ def run(work, stack, binary):
                HEALTHYKEEP_MYSQL_DATABASE=database, HEALTHYKEEP_MYSQL_USER="hk_test",
                HEALTHYKEEP_MYSQL_PASSWORD=db_password, HEALTHYKEEP_SESSION_TTL_SECONDS="20",
                HEALTHYKEEP_RELAY_PORT=str(relay_port), TEST_RELAY_PORT=str(relay_port),
+               HEALTHYKEEP_DEEPSEEK_FILE_RELAY="1",
                HEALTHYKEEP_GPT_MODEL="fixture-multimodal", HEALTHYKEEP_GPT_DOCUMENTS="1",
                HEALTHYKEEP_RULES=str(CONFIG / "indicators.json"), HEALTHYKEEP_PROMPTS=str(CONFIG / "model-prompts.json"))
     cert, key = work / "fixture.crt", work / "fixture.key"

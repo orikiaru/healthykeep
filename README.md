@@ -4,7 +4,7 @@ HealthyKeep 提供家庭成员的体检档案。Web 和微信小程序是独立�
 
 ## 构建与数据库初始化
 
-在 Linux 仓库根目录执行，准备 CMake 3.20+、C++20 编译器、Python、MySQL 8、Redis、PATH 中的 `qpdf` 和 `prlimit`、libcurl 开发库（Debian/Ubuntu 可安装 `libcurl4-openssl-dev`）及 openidea 构建所需依赖。libcurl 多路接口用于文件删除请求：
+在 Linux 仓库根目录执行以下命令。准备 CMake 3.20+、C++20 编译器、Python、MySQL 8、Redis、PATH 中的 `qpdf` 和 `prlimit` 及 openidea 构建所需依赖。
 
 ```sh
 cmake -S . -B build/service -DCMAKE_BUILD_TYPE=Release
@@ -65,7 +65,17 @@ python -m pip install 'litellm[proxy]'
 litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
 ```
 
-为转发进程安全注入 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`。业务服务的 `HEALTHYKEEP_RELAY_PORT` 默认为 4000，`HEALTHYKEEP_DEEPSEEK_MODEL` 默认为 `family-deepseek`；设置 `HEALTHYKEEP_GPT_MODEL` 后开放 GPT 线路。转发端口只应供可信的本机进程使用。仅在转发线路确实支持 PDF 和图片时，为对应模型显式设置 `HEALTHYKEEP_GPT_DOCUMENTS=1` 或 `HEALTHYKEEP_DEEPSEEK_DOCUMENTS=1`。真实模型线路尚待验证。
+为转发进程安全注入 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`。业务服务的 `HEALTHYKEEP_RELAY_PORT` 默认为 4000，`HEALTHYKEEP_DEEPSEEK_MODEL` 默认为 `family-deepseek`。设置 `HEALTHYKEEP_GPT_MODEL` 后开放 GPT 线路。能直接接收内联 PDF 和图片的兼容转发可启用 `HEALTHYKEEP_GPT_DOCUMENTS=1` 或 `HEALTHYKEEP_DEEPSEEK_DOCUMENTS=1`。
+
+平台额度使用 DeepSeek 原生文件识别时，先在同一回环端口配置下列三条路由，再为 HealthyKeep 业务服务设置 `HEALTHYKEEP_DEEPSEEK_FILE_RELAY=1`。转发仅供可信本机进程使用，向固定的 DeepSeek HTTPS 上游注入平台密钥并校验证书。聊天路由须逐块转发 SSE，使用 nginx 时设置 `proxy_buffering off`。
+
+| 本机路由 | DeepSeek HTTPS 上游 |
+| --- | --- |
+| `POST /deepseek/files` | `POST https://api.deepseek.com/files` |
+| `DELETE /deepseek/files/{id}` | `DELETE https://api.deepseek.com/files/{id}` |
+| `POST /deepseek/chat/completions` | `POST https://api.deepseek.com/v1/chat/completions` |
+
+每位成员每天有 12 次平台识别模型调用。服务先校验单份原件最多 8 MiB，在上传 PDF 到模型提供商前预留首轮额度。已用完额度返回 429。识别通常用两次调用，有分歧时再用一次。转发上传端点还需为 multipart 请求头和表单字段留出空间。
 
 报告识别、指标趋势分析和标准标签推荐共用服务端维护的提示词配置文件。默认路径为 `backend/deploy/config/model-prompts.json`，可通过 `HEALTHYKEEP_PROMPTS` 指定其他路径。更新提示词后重启 HealthyKeep 业务服务即可生效。
 
@@ -83,7 +93,7 @@ litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
 
 Web 识别常规报告时，支持文件的模型可以接收 PDF 或图片原件；选择文字模型时，可核对本机 OCR 提取的文字或粘贴报告文字，同意后仅发送文字。常规文件以约 100 KB 为目标，优先压缩图片并保留 PDF 的文字层。CT 和核磁图片单独选择，仅支持文件模型，可按原始清晰度上传原件。每次最多发送 8 MiB，独立解析两次，遇到分歧最多复核一次。平台额度按成员每天识别 12 次、分析 5 次计算，每次实际模型请求计一次；个人模型不计入平台额度，但提供商仍可能返回 429。体检日期上限与每日调用额度均按北京时间计算，每日额度在北京时间零点切换。性别也参与两次识别的核对；无法确认时为未知，草稿由本人核对后保存。AI 推荐标准时只提供该报告性别适用的标准；不能仅凭体检人性别将通用项目判为专属项目。
 
-个人 DeepSeek 默认 `deepseek-flash` 支持文件识别：JPEG、PNG、WebP 图片内联发送；PDF 先上传至提供商进行富版式解析，识别各轮复用文件 ID，结束时尝试删除，并设置一小时到期。提供商的 PDF 解析按页收费。平台转发和个人 GPT 保持原有文件处理方式；真实提供商线路尚待验证。
+个人 DeepSeek 和开启原生文件转发的平台 DeepSeek 均可用 `deepseek-flash` 识别文件。JPEG、PNG、WebP 图片内联发送。每份 PDF 只向提供商上传一次，按富版式解析并设置一小时到期。独立识别与复核复用同一文件 ID，结束后通过框架 HTTP 客户端发送无正文 DELETE 清理文件。提供商的 PDF 解析按页收费。
 
 PDF 识别先保存原始文件，再从所属成员的暂存原件读取并启动识别；识别期间返回页面后，已启动的 PDF 任务继续运行。成功的结果保存在「待确认的 PDF 表单」，下次登录同一账号可继续核对并保存为正式报告；任务进行中服务进程重启不会自动恢复。原件、待确认表单及报告均按登录成员归属隔离，确认保存前不会成为正式报告。请勿将文件、表单内容或凭据写入日志。
 

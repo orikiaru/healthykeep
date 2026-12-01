@@ -4,7 +4,7 @@
 
 ## Linux 单线程服务
 
-准备普通 Linux 用户、Git、CMake、C++20 编译器和 Python 3.8+。将 MySQL 8 的 `mysqld` 和 `mysql`、支持 `GETEX` 的 Redis 6.2+ 的 `redis-server`、nginx 和 Node.js 22.12+ 放到 `PATH` 中，并将 `qpdf`、`prlimit` 放到 PATH，安装 libcurl 开发库（Debian/Ubuntu 为 `libcurl4-openssl-dev`）；libcurl 多路接口用于文件删除请求。Linux x86-64 的框架依赖见 [openidea SDK 说明](../vendor/openidea/cbaselib/3rd/prebuilt/linux-x64/README.md)。
+准备普通 Linux 用户、Git、CMake、C++20 编译器和 Python 3.8+。将 MySQL 8 的 `mysqld` 和 `mysql`、支持 `GETEX` 的 Redis 6.2+ 的 `redis-server`、nginx、Node.js 22.12+、`qpdf` 和 `prlimit` 放到 `PATH` 中。Linux x86-64 的框架依赖见 [openidea SDK 说明](../vendor/openidea/cbaselib/3rd/prebuilt/linux-x64/README.md)。
 
 ```sh
 git submodule update --init --recursive
@@ -26,16 +26,20 @@ PASS: direct HTTP, nginx, Redis expiry and upload limits. Test services stopped.
 | 账号、角色与会话 | 待审核及被拒账号登录返回 403。普通账号无法审核或修改标准。改密使两个旧令牌均失效，退出撤销当前令牌，空闲超时返回 401。 |
 | 同日补录 | 空名称跳过，新项目添加，已有空字段补齐。重复值及数值等价格式保持原版本；同名结果、单位或参考值冲突时返回 409，整批回滚。并发补录保留两边新增的项目。 |
 | 档案与录入来源 | 跨成员读取被拒绝。原件与 JPEG 缩略图读回的类型和字节正确，同一成员的相同原件去重。删除一处引用保留其他引用，批量移除只影响选定来源。 |
-| 识别、复核与额度 | 两次识别逐次收到提交的文档字节。分歧触发第三次复核，仍不一致返回 422。达到每日调用上限返回 429。精确 8 MiB 的 PDF 可识别，超一字节时直连和代理均返回 413。 |
+| 识别、复核与额度 | 核对通用转发每轮收到的文档字节，DeepSeek 原生线路每轮收到同一文件 ID。分歧触发第三次复核，仍不一致返回 422。达到每日调用上限返回 429。精确 8 MiB 的 PDF 可识别，超一字节时直连和代理均返回 413。 |
 | 标准库与趋势 | 管理员确认采用后关键词才参与拟合。歧义保留原名，适用性别参与筛选。趋势仅使用本人成员、指定项目和截止日期的数据，重复调用命中缓存。 |
 
 ## 识别实时进度回归
 
 运行上面的 `backend/tests/run-linux-flow.py`，其隔离 HTTPS 合成提供商在同一识别 POST 上模拟流式输出和普通 JSON 响应。检查 SSE 在模型完成前报告输出活动、两次识别有分歧时进入第三轮并返回结果，且不泄露模型增量内容；另检查上游 429 事件和连续 100 秒无实际输出时的 504。普通 JSON 客户端仍须获得原有响应。流式每轮最多 5 分钟，旧非流式个人模型接口为 75 秒。本段是回归步骤，不表示本次改动已经通过。
 
-## 个人 DeepSeek 文件识别验收
+## DeepSeek 文件识别验收
 
-在隔离环境使用合成 JPEG、PNG、WebP 和 PDF，核对个人 `deepseek-flash` 图片以数据内联方式发送；PDF 先以富版式用途上传、设置一小时到期，各识别轮次复用返回的文件 ID，完成或失败后尝试删除。检查上传、解析和删除失败路径，并确认平台转发与个人 GPT 原有处理方式不变。真实提供商 PDF 解析按页收费；真实线路尚待验证，不要用真实密钥或个人资料做回归。Linux 直连与 nginx 回归已用合成 PDF 和 PNG 验证上传、成功及失败清理、三轮复用同一 PDF 文件 ID；JPEG、WebP 和真实收费识别仍待验证。
+使用合成报告和隔离的模拟提供商。个人线路核对图片内联发送、PDF 富版式上传及一小时到期参数。平台线路启用 `HEALTHYKEEP_DEEPSEEK_FILE_RELAY=1`，通过业务直连和 nginx 入口分别检查以下情况。
+
+- 提交精确 8 MiB 的 PDF。核对上传端收到一次原始文件，各轮聊天请求引用同一文件 ID，成功后框架客户端发送一次无正文 DELETE。检查复核和上游调用失败后的文件清理。
+- 提交超限一字节的 PDF，预期 413。用当天已耗尽 12 次平台识别额度的成员提交合法 PDF，预期 429。两种情况都应观察到模型转发端的上传与识别请求数为零。
+- 生产入口另用合成 PDF 验证 TLS、上游文件解析和流式输出，单独记录结果。真实提供商按页收取解析费用。
 
 ## Web 生产构建与浏览器
 
