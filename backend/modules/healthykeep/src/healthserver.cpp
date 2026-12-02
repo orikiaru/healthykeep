@@ -16,6 +16,7 @@
 #include "oi_rpcdata_standardcatalogresult.h"
 #include "oi_rpcdata_standardwrite.h"
 #include <charconv>
+#include <set>
 #include <type_traits>
 
 int32_t HealthServer::Init()
@@ -368,6 +369,47 @@ OI::Coro::Task HealthServer::ReadSource(const OI::Http::Request& stRequest, OI::
 
 namespace
 {
+// Admission and release run on the business coroutine thread. Streaming imports
+// retain their place, including their staged source, until the draft is saved.
+class ImportPermit
+{
+  public:
+	ImportPermit(uint64_t iMemberId, uint64_t iSourceId, OI::Http::Response& stResponse)
+	    : m_stSource(iMemberId, iSourceId)
+	{
+		if (iSourceId)
+		{
+			RequestError::Check(!m_stSources.contains(m_stSource), 409, "该原件正在识别");
+		}
+		if (m_iActive >= ModelService::MaxConcurrentImports)
+		{
+			stResponse.vHeaders.emplace_back("Retry-After", "2");
+			stResponse.vHeaders.emplace_back("X-HealthyKeep-Import-Busy", "1");
+			throw RequestError(503, "识别并发已满，请稍后重试");
+		}
+		if (iSourceId)
+		{
+			m_stSources.insert(m_stSource);
+		}
+		++m_iActive;
+	}
+	ImportPermit(const ImportPermit&) = delete;
+	ImportPermit& operator=(const ImportPermit&) = delete;
+	~ImportPermit()
+	{
+		if (m_stSource.second)
+		{
+			m_stSources.erase(m_stSource);
+		}
+		--m_iActive;
+	}
+
+  private:
+	std::pair<uint64_t, uint64_t> m_stSource;
+	inline static uint32_t m_iActive = 0;
+	inline static std::set<std::pair<uint64_t, uint64_t>> m_stSources;
+};
+
 template<class Result, class Work>
 void StartProgressResponse(OI::Http::Response& stResponse, Work fnWork, bool bContinueOnDisconnect = false)
 {
@@ -437,6 +479,7 @@ OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI:
 			sMime = stRequest.sContentType;
 		}
 		const uint64_t iDraftSource = stRequest.mQuery.Get("id") ? ReadId(stRequest, "PDF 原件") : 0;
+		auto pPermit = std::make_shared<ImportPermit>(iMemberId, iDraftSource, stResponse);
 		if (iDraftSource)
 		{
 			RequestError::Check(stSelection.bConsent, 400, "请确认发送识别请求");
@@ -458,8 +501,9 @@ OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI:
 			{
 				sFile = stRequest.sBody;
 			}
-			auto fnImport = [iMemberId, iDraftSource, bTls, stSelection = std::move(stSelection), sMime, sFile = std::move(sFile)](OI::RpcData::ImportResult& stDraft, const std::shared_ptr<RecognitionProgress>& pStream) -> OI::Coro::TaskResult<ServiceStatus>
+			auto fnImport = [pPermit = std::move(pPermit), iMemberId, iDraftSource, bTls, stSelection = std::move(stSelection), sMime, sFile = std::move(sFile)](OI::RpcData::ImportResult& stDraft, const std::shared_ptr<RecognitionProgress>& pStream) -> OI::Coro::TaskResult<ServiceStatus>
 			{
+				(void)pPermit;
 				ServiceStatus stOutcome;
 				if (sMime.empty())
 				{

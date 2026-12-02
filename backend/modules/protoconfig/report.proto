@@ -168,6 +168,7 @@ rpcdata ArchiveResult json {
     3 [json reports] vector<ArchivedReport> vReports;
     4 [json comparison] vector<MetricComparison> vComparison;
     5 [json documentProviders] vector<string> vDocumentProviders;
+    6 [json importConcurrency] uint32_t iImportConcurrency;
 }
 rpcdata ReportResult json {
     0 [json day] string sDay;

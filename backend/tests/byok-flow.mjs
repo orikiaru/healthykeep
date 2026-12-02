@@ -5,11 +5,11 @@ import {execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import https from "node:https";
 
-const [fixture, tlsPort, httpPort] = process.argv.slice(2);
+const [fixture, tlsPort, httpPort, personalOnlyPort] = process.argv.slice(2);
 const admin = JSON.parse(readFileSync(fixture));
 const keyPath = "/api/account/model-key?provider=";
-async function call(method, path, token, input, status = 200) {
-  const response = await fetch("https://localhost:" + tlsPort + path, {
+async function call(method, path, token, input, status = 200, port = tlsPort) {
+  const response = await fetch("https://localhost:" + port + path, {
     method, headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
     body: input === undefined ? undefined : JSON.stringify(input)
   });
@@ -220,7 +220,14 @@ try {
   });
   assert.equal(http.status, 403);
   await call("GET", path, "", undefined, 401);
-  const init = (await call("POST", path, owner)).data();
+  async function checkPersonalGpt(token, enabled) {
+    const routes = (await call("GET", "/api/archive", token, undefined, 200, personalOnlyPort)).data();
+    assert.equal(routes.providers.includes("GPT"), enabled);
+    assert.equal(routes.documentProviders.includes("GPT"), enabled);
+  }
+  await checkPersonalGpt(owner, false);
+  await call("POST", "/api/import/draft", owner, {provider:"GPT",consent:true,text:"synthetic"}, 400, personalOnlyPort);
+  const init = (await call("POST", path, owner, undefined, 200, personalOnlyPort)).data();
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", Buffer.from(init.uploadKey, "hex"), iv);
   cipher.setAAD(Buffer.from("GPT"));
@@ -230,7 +237,9 @@ try {
   await call("PUT", path, other, input, 400);
   await call("PUT", keyPath + "DeepSeek", owner, input, 400);
   await call("PUT", path, owner, {...input, envelope: input.envelope.slice(0,-2) + (input.envelope.endsWith("00") ? "01" : "00")}, 400);
-  assert.equal((await call("PUT", path, owner, input)).data().configured, true);
+  assert.equal((await call("PUT", path, owner, input, 200, personalOnlyPort)).data().configured, true);
+  await checkPersonalGpt(owner, true);
+  await checkPersonalGpt(other, false);
   assert.equal((await call("GET", path, other)).data().configured, false);
   const state = (await call("GET", path, owner)).data();
   assert.equal(state.configured, true);
@@ -240,7 +249,7 @@ try {
   });
   assert.equal(gptImage.status, 200);
   assert.equal((await gptImage.json()).attempts, 2);
-  const gptDocument = await fetch("https://localhost:" + tlsPort + "/api/import/draft?provider=GPT&consent=true", {
+  const gptDocument = await fetch("https://localhost:" + personalOnlyPort + "/api/import/draft?provider=GPT&consent=true", {
     method:"POST", headers:{Authorization:"Bearer " + owner, "Content-Type":"application/pdf"}, body:gptPdf
   });
   assert.equal(gptDocument.status, 200);
@@ -473,6 +482,7 @@ try {
   const fresh = await login(admin);
   await draft("offline", 502, fresh);
   assert.equal((await call("DELETE", path, fresh)).data().configured, false);
+  await checkPersonalGpt(fresh, false);
   await draft("platform limit", 429, fresh);
   console.log("PASS: TLS, account-bound AES, isolated routes, personal calls past platform quota, upstream errors and revocation");
 } finally {

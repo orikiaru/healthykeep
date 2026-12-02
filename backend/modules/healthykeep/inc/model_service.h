@@ -20,8 +20,10 @@
 class ModelService
 {
   public:
+	static constexpr uint32_t MaxConcurrentImports = 3;
 	static void InitPrompts();
 	static std::vector<std::string> Providers();
+	static std::vector<std::string> KeyProviders();
 	static std::string ModelName(const std::string& sProvider);
 	static std::string PersonalModel(const std::string& sProvider);
 	static std::string RouteUrl(const std::string& sProvider, bool bPersonal);

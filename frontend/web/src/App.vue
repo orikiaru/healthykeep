@@ -52,7 +52,14 @@ const access = ref(""),
   uploadFile = ref(null),
   fileKind = ref("report");
 const historyRevision = ref(0), pendingDraftIds = ref([]);
+const historyDetail = ref(false);
 const historyCount = ref(null), pendingCount = ref(null);
+const importConcurrency = ref(1);
+function setImportRoutes(archive) {
+  providers.value = archive.providers || [];
+  documentProviders.value = archive.documentProviders || [];
+  importConcurrency.value = Number.isSafeInteger(archive.importConcurrency) && archive.importConcurrency > 0 ? archive.importConcurrency : 1;
+}
 const memoryOptions = { account: "只记账号", both: "记住账号和密码", none: "不保存" };
 const reportSources = ref([]), viewingSource = ref(null), removeTarget = ref(null);
 const removalDialog = ref(null), sourcePicker = ref(null);
@@ -65,7 +72,8 @@ function setKeySource(providerName, configured) {
   keySources.value = {...keySources.value, [providerName]: configured ? "个人密钥" : "平台额度"};
 }
 function providerLabel(name) {
-  return Object.hasOwn(keySources.value, name) ? name + " · " + keySources.value[name] : name;
+  const label = name === "GPT" ? "ChatGPT" : name;
+  return Object.hasOwn(keySources.value, name) ? label + " · " + keySources.value[name] : label;
 }
 watch(providers, async routes => {
   keySources.value = {};
@@ -100,7 +108,9 @@ async function refreshKeyRoute(name, configured) {
   const token = access.value;
   try {
     const archive = await api("/api/archive");
-    if (token === access.value) documentProviders.value = archive.documentProviders || [];
+    if (token === access.value) {
+      setImportRoutes(archive);
+    }
   } catch (failure) {
     if (token === access.value) status.value = failure.message;
   }
@@ -170,7 +180,19 @@ watch(
   },
   { flush: "sync" },
 );
+function openHistoryDetail() {
+  historyDetail.value = true;
+  history.pushState({ healthykeepChild: true, healthykeepHistoryDetail: true }, "");
+}
+function closeHistoryDetail() {
+  if (history.state?.healthykeepHistoryDetail) history.back();
+  else historyDetail.value = false;
+}
 function onBrowserBack() {
+  if (view.value === "analysis-history" && historyDetail.value) {
+    historyDetail.value = false;
+    return;
+  }
   if (returningHome) {
     returningHome = false;
     if (childView()) history.pushState({ healthykeepChild: true }, "");
@@ -293,6 +315,9 @@ async function api(path, options = {}, responseType = "json") {
     }
     const error = Error(msg.trim() || "请求失败");
     error.status = res.status;
+    if (res.status === 503 && res.headers.get("X-HealthyKeep-Import-Busy") === "1") {
+      error.importRetrySeconds = Math.min(30, Math.max(1, Number(res.headers.get("Retry-After")) || 2));
+    }
     throw error;
   }
   if (typeof responseType === "function" && res.headers.get("Content-Type")?.startsWith("text/event-stream"))
@@ -335,6 +360,7 @@ function clearSession() {
   clearEditor();
   access.value = "";
   historyCount.value = pendingCount.value = null;
+  historyDetail.value = false;
   isAdmin.value = false;
   accounts.value = [];
   member.value = "";
@@ -363,8 +389,7 @@ async function restoreSession() {
     member.value = archive.member;
     isAdmin.value = archive.admin === true;
     reports.value = archive.reports;
-    providers.value = archive.providers;
-    documentProviders.value = archive.documentProviders || [];
+    setImportRoutes(archive);
     provider.value = documentProviders.value[0] || providers.value[0] || "";
     selected.value = String(archive.reports[0]?.id || "");
     password.value = "";
@@ -408,8 +433,7 @@ async function login() {
     member.value = a.member;
     isAdmin.value = a.admin === true;
     reports.value = a.reports;
-    providers.value = a.providers;
-    documentProviders.value = a.documentProviders || [];
+    setImportRoutes(a);
     provider.value = documentProviders.value[0] || providers.value[0] || "";
     selected.value = String(a.reports[0]?.id || "");
     const warning = await saveRemembered(
@@ -1315,7 +1339,8 @@ function printReport() {
     <PendingImports v-if="view === 'workspace' || view === 'pending-imports'" v-show="view === 'pending-imports'" :active="view === 'pending-imports'" :api="api"
       @count="pendingCount = $event" @back="returnToWorkspace" @resume="resumeDraft" />
     <AnalysisHistory v-if="view === 'workspace' || view === 'analysis-history'" v-show="view === 'analysis-history'" :active="view === 'analysis-history'"
-      :api="api" :revision="historyRevision" @count="historyCount = $event" @back="returnToWorkspace" />
+      :api="api" :revision="historyRevision" :detail="historyDetail" @count="historyCount = $event" @back="returnToWorkspace"
+      @open-detail="openHistoryDetail" @back-detail="closeHistoryDetail" />
     <form v-if="view === 'editor'" id="editor" :inert="busy" @submit.prevent="save">
       <button
         type="button"
@@ -1397,7 +1422,7 @@ function printReport() {
         <button v-if="removalSource" type="button" @click="removeMetrics(true)">移除此文件的全部 {{ removalCount }} 项</button>
       </div>
     </dialog>
-    <BatchImport v-if="batchFiles.length && (view === 'import' || batchReviewId)" v-show="view === 'import'" ref="batchComponent" :files="batchFiles" :provider="provider" :providers="documentProviders" :provider-label="providerLabel" :api="api"
+    <BatchImport v-if="batchFiles.length && (view === 'import' || batchReviewId)" v-show="view === 'import'" ref="batchComponent" :files="batchFiles" :provider="provider" :providers="documentProviders" :provider-label="providerLabel" :api="api" :concurrency="importConcurrency"
       @back="leaveImport" @resume="resumeBatchDraft" @preview="previewFile" />
     <form v-if="view === 'import' && !batchFiles.length" id="importer" @submit.prevent="recognize">
       <button

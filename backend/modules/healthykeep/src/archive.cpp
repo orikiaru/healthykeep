@@ -153,6 +153,7 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetArchive(uint64_t iMemberId, O
 {
 	try
 	{
+		stResult.iImportConcurrency = ModelService::MaxConcurrentImports;
 		std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId)};
 		auto stIdentity = co_await Query("SELECT m.id,m.name,a.is_admin FROM members m JOIN accounts a ON a.member_id=m.id WHERE m.id=? AND a.status='approved'", std::move(vParameters));
 		RequestError::Check(!stIdentity.vRows.empty(), 401, "账户不可用");
@@ -170,6 +171,10 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetArchive(uint64_t iMemberId, O
 		const bool bPersonalDeepSeek = co_await Select(stKey, &OI::RpcData::ProviderKeyRow::iKeyVersion);
 		stKey.sProvider = "GPT";
 		const bool bPersonalGpt = co_await Select(stKey, &OI::RpcData::ProviderKeyRow::iKeyVersion);
+		if (bPersonalGpt && std::find(stResult.vProviders.begin(), stResult.vProviders.end(), "GPT") == stResult.vProviders.end())
+		{
+			stResult.vProviders.push_back("GPT");
+		}
 		stResult.vDocumentProviders = ModelService::DocumentProviders(bPersonalDeepSeek, bPersonalGpt);
 		stResult.vComparison.clear();
 		if (vHistory.size() >= 2)

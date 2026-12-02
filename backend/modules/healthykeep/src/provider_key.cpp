@@ -137,6 +137,7 @@ OI::Coro::TaskResult<ModelRoute> ProviderKey::Resolve(uint64_t iMember, const st
 		OPENSSL_cleanse(vKey.data(), vKey.size());
 		stRoute.sModel = ModelService::PersonalModel(sProvider);
 	}
+	RequestError::Check(!stRoute.sModel.empty(), 400, "模型未开放，请先配置个人密钥");
 	co_return stRoute;
 }
 
@@ -144,7 +145,7 @@ OI::Coro::TaskResult<ServiceStatus> ProviderKey::Manage(uint64_t iMember, const 
 {
 	try
 	{
-		const auto vProviders = ModelService::Providers();
+		const auto vProviders = ModelService::KeyProviders();
 		RequestError::Check(std::find(vProviders.begin(), vProviders.end(), sProvider) != vProviders.end(), 400, "模型线路未开放");
 		Row stRow;
 		stRow.iMember = iMember;

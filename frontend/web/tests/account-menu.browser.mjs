@@ -106,7 +106,7 @@ describe("工作台账号菜单", () => {
     }
   });
 
-  it("个人密钥只提交账号绑定的 AES-GCM 密文", async () => {
+  it("只有平台 DeepSeek 时也能给 DeepSeek 和 ChatGPT 各自设置加密个人密钥", async () => {
     const page = await browser.newPage();
     try {
       await page.route("https://healthykeep.test/**", async route => {
@@ -118,10 +118,11 @@ describe("工作台账号菜单", () => {
       let submitted = null;
       await page.route("**/api/account/model-key?*", async route => {
         const req = route.request();
-        const json = {provider: "DeepSeek", configured: false};
+        const provider = new URL(req.url()).searchParams.get("provider");
+        const json = {provider, configured: false};
         if (req.method() === "POST") Object.assign(json, {uploadKey: key.toString("hex"), version: 1});
         if (req.method() === "PUT") {
-          submitted = req.postDataJSON();
+          submitted = {provider, input:req.postDataJSON()};
           json.configured = true;
         }
         await route.fulfill({json});
@@ -133,19 +134,25 @@ describe("工作台账号菜单", () => {
       await openAccountPage(page, page.locator("details.account-menu"), "个人模型密钥");
       const input = page.getByLabel("个人 API key");
       assert.equal(await input.getAttribute("type"), "password");
-      await input.fill(fixture);
-      await page.getByRole("button", {name: "保存密钥"}).click();
-      await page.getByText("已保存个人密钥").waitFor();
-      assert.equal(await input.inputValue(), "");
-      assert.deepEqual(Object.keys(submitted).sort(), ["envelope", "version"]);
-      assert.ok(!JSON.stringify(submitted).includes(fixture));
-      const body = Buffer.from(submitted.envelope, "hex");
-      const decipher = createDecipheriv("aes-256-gcm", key, body.subarray(0,12));
-      decipher.setAAD(Buffer.from("DeepSeek"));
-      decipher.setAuthTag(body.subarray(12,28));
-      assert.equal(Buffer.concat([decipher.update(body.subarray(28)), decipher.final()]).toString(), fixture);
-      await page.getByRole("button", {name: "撤销个人密钥"}).click();
-      await page.getByText("已撤销个人密钥").waitFor();
+      const select = page.getByLabel("提供商");
+      assert.deepEqual(await select.locator("option").allTextContents(), ["DeepSeek", "ChatGPT (OpenAI API)"]);
+      for (const provider of ["DeepSeek", "GPT"]) {
+        await select.selectOption(provider);
+        await input.fill(fixture);
+        await page.getByRole("button", {name: "保存密钥"}).click();
+        await page.getByText("已保存个人密钥").waitFor();
+        assert.equal(await input.inputValue(), "");
+        assert.equal(submitted.provider, provider);
+        assert.deepEqual(Object.keys(submitted.input).sort(), ["envelope", "version"]);
+        assert.ok(!JSON.stringify(submitted).includes(fixture));
+        const body = Buffer.from(submitted.input.envelope, "hex");
+        const decipher = createDecipheriv("aes-256-gcm", key, body.subarray(0,12));
+        decipher.setAAD(Buffer.from(provider));
+        decipher.setAuthTag(body.subarray(12,28));
+        assert.equal(Buffer.concat([decipher.update(body.subarray(28)), decipher.final()]).toString(), fixture);
+        await page.getByRole("button", {name: "撤销个人密钥"}).click();
+        await page.getByText("已撤销个人密钥").waitFor();
+      }
     } finally {
       await page.close();
     }
@@ -386,6 +393,7 @@ describe("工作台账号菜单", () => {
       await panel.getByText("暂无待确认表单。").waitFor();
       await page.getByRole("button",{name:"← 返回档案"}).click();
       await page.getByRole("button",{name:/查看历史记录/}).click();
+      await page.getByRole("button",{name:/早期分析记录/}).click();
       await page.getByRole("heading",{name:"早期分析记录"}).waitFor();
       await page.getByText("这条记录没有分析正文。").waitFor();
     } finally { await page.close(); }
@@ -420,14 +428,14 @@ describe("工作台账号菜单", () => {
     } finally { release(); await page.close(); }
   });
 
-  it("档案只显示数量，点击历史按钮即显示完整分析", async () => {
+  it("档案显示数量，历史目录按需读取完整分析", async () => {
     const page = await browser.newPage();
     try {
       let lists = 0, details = 0;
       await mockAccountApi(page,"member",false);
       await page.route("**/api/analysis/history", route => {
         ++lists;
-        return route.fulfill({json:{entries:[{id:41,title:"中性粒细胞绝对值比对",provider:"DeepSeek",scope:"source",
+        return route.fulfill({json:{entries:[{id:41,title:"中性粒细胞绝对值比对",provider:"GPT",scope:"source",
           throughDay:"2023-11-26",contextDay:"2019-01-08、2023-11-26",createdAt:1700000000}],hasMore:false,total:1}});
       });
       await page.route("**/api/analysis/detail?id=41", route => {
@@ -443,13 +451,22 @@ describe("工作台账号菜单", () => {
       assert.equal(lists,1);
       assert.equal(details,0);
       await page.getByRole("button",{name:/查看历史记录/}).click();
-      await page.getByRole("heading",{name:/年.*月.*日.*时.*分.*秒.*中性粒细胞绝对值比对/}).waitFor();
+      await page.getByRole("button",{name:/编号 1.*中性粒细胞绝对值比对/}).waitFor();
+      assert.match(await page.locator(".history-date").textContent(), /^2023年11月\d+日/);
+      assert.equal(details,0);
+      await page.getByRole("button",{name:/中性粒细胞绝对值比对/}).click();
+      await page.getByRole("heading",{name:"中性粒细胞绝对值比对"}).waitFor();
+      await page.getByText(/ChatGPT.*所选导入文件.*2023-11-26/).waitFor();
+      await page.getByText("关联日期 2019-01-08、2023-11-26").waitFor();
       const answer = page.locator(".analysis-answer");
       await answer.waitFor();
       assert.deepEqual(await answer.locator(":scope > *").allTextContents(),["变化","测试用历史分析正文","第二条结论"]);
       assert.equal(await answer.locator("strong").textContent(),"第二条结论");
       assert.equal(await page.getByRole("button",{name:"下一条"}).count(),0);
       assert.equal(details,1);
+      await page.goBack();
+      await page.getByRole("heading",{name:"历史分析记录"}).waitFor();
+      await page.waitForFunction(() => document.activeElement?.id === "analysis-record-41");
       await page.goBack();
       await page.getByRole("button",{name:"查看历史记录（1）"}).waitFor();
       assert.equal(await page.getByText("测试用历史分析正文").count(),0);
@@ -501,51 +518,55 @@ describe("工作台账号菜单", () => {
       await page.getByRole("button",{name:"← 返回档案"}).click();
       await page.getByRole("button",{name:"查看历史记录（23）",exact:true}).click();
       await page.getByRole("heading",{name:"历史分析记录"}).waitFor();
-      await page.getByText(nineLines[8],{exact:true}).waitFor();
-      const records = page.locator(".history-entry");
-      assert.deepEqual(await records.getByRole("heading",{level:2}).allTextContents(),entries.map(entry => entry.title));
-      assert.deepEqual(await records.last().locator(".analysis-answer > p").allTextContents(),nineLines);
+      await page.getByRole("button",{name:/编号 23.*合成历史 1/}).waitFor();
+      const records = page.locator(".history-link");
+      assert.deepEqual(await records.locator("strong").allTextContents(),entries.map(entry => entry.title));
+      assert.deepEqual(detailCalls,[],"目录不读取任何正文");
       assert.ok(calls.includes("4"),"应根据首页最后一项的 id 获取第二页");
-      await page.getByRole("region",{name:"合成历史 12",exact:true}).getByRole("button",{name:"重试"}).click();
+      await page.getByRole("button",{name:/合成历史 12/}).click();
+      await page.getByText("这条分析暂时读取失败").waitFor();
+      await page.getByRole("button",{name:"重试"}).click();
       await page.getByText("完整正文 12",{exact:true}).waitFor();
-      assert.equal(await records.locator(".analysis-answer").count(),23);
-      assert.equal(detailCalls.length,24,"只重新读取失败的那一条正文");
-      assert.equal(await page.getByRole("button",{name:/上一条|下一条|返回记录列表/}).count(),0);
+      assert.deepEqual(detailCalls,[12,12]);
+      await page.getByRole("button",{name:"← 返回历史记录"}).click();
+      await page.getByRole("button",{name:/编号 23.*合成历史 1/}).click();
+      await page.getByText(nineLines[8],{exact:true}).waitFor();
+      assert.deepEqual(await page.locator(".analysis-answer > p").allTextContents(),nineLines);
+      await page.getByRole("button",{name:"← 返回历史记录"}).click();
       await page.getByRole("button",{name:"← 返回档案"}).click();
       await page.getByRole("button",{name:"查看历史记录（23）",exact:true}).waitFor();
     } finally { await page.close(); }
   });
 
-  it("返回档案会停止未完成的历史读取，再次打开能显示全部正文", async () => {
+  it("离开详情会停止未完成的读取，再次打开只读取所选正文", async () => {
     const page = await browser.newPage();
     let release;
     const gate = new Promise(resolve => {release = resolve;});
     try {
       await mockAccountApi(page,"member",false);
-      const entries = Array.from({length:9},(_,i) => ({id:9-i,title:"记录 " + (9-i)}));
-      await page.route("**/api/analysis/history",route => route.fulfill({json:{entries,hasMore:false,total:9}}));
+      const entries = [{id:9,title:"记录 9"},{id:8,title:"记录 8"}];
+      await page.route("**/api/analysis/history",route => route.fulfill({json:{entries,hasMore:false,total:2}}));
       let attempted = 0;
       await page.route("**/api/analysis/detail?*",async route => {
         ++attempted;
-        await gate;
         const id = new URL(route.request().url()).searchParams.get("id");
+        if (id === "9") await gate;
         await route.fulfill({json:{summary:"记录正文 " + id}}).catch(() => {});
       });
       await page.goto(url);
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
-      const open = page.getByRole("button",{name:"查看历史记录（9）",exact:true});
-      const fourth = page.waitForRequest(request => request.url().endsWith("/api/analysis/detail?id=6"));
-      await open.click();
-      await fourth;
-      await page.getByRole("button",{name:"← 返回档案"}).click();
-      await open.waitFor();
+      await page.getByRole("button",{name:"查看历史记录（2）",exact:true}).click();
+      const pending = page.waitForRequest(request => request.url().endsWith("/api/analysis/detail?id=9"));
+      await page.getByRole("button",{name:/记录 9/}).click();
+      await pending;
+      await page.getByRole("button",{name:"← 返回历史记录"}).click();
+      await page.getByRole("button",{name:/记录 8/}).click();
+      await page.getByText("记录正文 8").waitFor();
       release();
-      await open.click();
-      await page.getByText("记录正文 1",{exact:true}).waitFor();
-      assert.equal(attempted,4+9,"上次打开时尚未派发的请求应当取消");
-      assert.equal(await page.locator(".history-entry .analysis-answer").count(),9);
+      assert.equal(await page.getByText("记录正文 9").count(),0);
+      assert.equal(attempted,2);
     } finally { release(); await page.close(); }
   });
 

@@ -3,7 +3,8 @@ import { ref, watch } from "vue";
 
 const emit = defineEmits(["change"]);
 const props = defineProps({ providers: Array, api: Function });
-const provider = ref(props.providers[0] || "");
+const provider = ref(props.providers[0] || "GPT");
+const keyProviders = () => [...new Set([...props.providers, "GPT"])];
 const configured = ref(null), secret = ref(""), message = ref(""), busy = ref(false);
 const secure = location.protocol === "https:" && !!crypto.subtle;
 const url = () => "/api/account/model-key?provider=" + encodeURIComponent(provider.value);
@@ -74,9 +75,9 @@ async function revoke() {
   <p v-if="!secure">请通过 HTTPS 入口管理个人密钥。</p>
   <form v-else @submit.prevent="save">
     <label>提供商<select v-model="provider" :disabled="busy">
-      <option v-for="item in providers" :key="item">{{ item }}</option>
+      <option v-for="item in keyProviders()" :key="item" :value="item">{{ item === "GPT" ? "ChatGPT (OpenAI API)" : item }}</option>
     </select></label>
-    <p v-if="configured !== null">{{ configured ? "已配置个人密钥，本线路调用不占平台额度。" : "当前使用平台密钥，受每日额度限制。" }}</p>
+    <p v-if="configured !== null">{{ configured ? "已配置个人密钥，本线路调用不占平台额度。" : "当前未配置个人密钥；如果平台提供此线路，调用将使用平台额度。" }}</p>
     <label>个人 API key<input v-model="secret" type="password" maxlength="2048" autocomplete="off" spellcheck="false" required :disabled="busy" /></label>
     <button :disabled="busy || !secret || configured === null">保存密钥</button>
     <button v-if="configured" type="button" class="quiet" :disabled="busy" @click="revoke">撤销个人密钥</button>

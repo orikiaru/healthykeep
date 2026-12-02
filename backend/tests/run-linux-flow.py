@@ -70,7 +70,7 @@ def check_flow(label, port, env, fixture, ttl=False):
 
 
 def run(work, stack, binary):
-    mysql_port, redis_port, api_port, relay_port, proxy_port, tls_port, personal_port = test_ports(7)
+    mysql_port, redis_port, api_port, relay_port, proxy_port, tls_port, personal_port, byok_api, byok_tls = test_ports(9)
     datadir = work / "mysql"
     datadir.mkdir()
     root_password = secrets.token_hex(24)
@@ -144,6 +144,10 @@ def run(work, stack, binary):
         if rejected.returncode == 0:
             raise RuntimeError(f"Case-insensitive duplicate route {duplicate} was accepted")
     stack.enter_context(service("healthykeep", [binary, "--config", app_config], api_port, work, env))
+    personal_config = work / "personal-only.toml"
+    personal_config.write_text(config.replace(f"port = {api_port}", f"port = {byok_api}"))
+    personal_env = {k: v for k, v in env.items() if k not in ("HEALTHYKEEP_GPT_MODEL", "HEALTHYKEEP_GPT_DOCUMENTS")}
+    stack.enter_context(service("healthykeep-personal", [binary, "--config", personal_config], byok_api, work, personal_env))
     username = "admin_" + secrets.token_hex(6)
     fixture = work / "admin.json"
     credentials = json.dumps({"username": username, "password": secrets.token_urlsafe(24)}).encode()
@@ -169,9 +173,11 @@ def run(work, stack, binary):
     secure_site = site.replace('proxy_set_header X-HealthyKeep-Tls "";',
                                'proxy_set_header X-HealthyKeep-Tls ' + env["HEALTHYKEEP_TLS_PROXY_TOKEN"] + ';')
     tls_server = f"server {{ listen {HOST}:{tls_port} ssl; ssl_certificate {cert}; ssl_certificate_key {key}; {secure_site} }}"
+    personal_server = tls_server.replace(f"listen {HOST}:{tls_port} ssl", f"listen {HOST}:{byok_tls} ssl").replace(
+        f"proxy_pass http://{HOST}:{api_port};", f"proxy_pass http://{HOST}:{byok_api};")
     nginx_config.write_text("worker_processes 1; pid nginx.pid; error_log stderr; events {}\n"
         "http { log_format check '$status upstream=$upstream_status'; access_log status.log check;\n"
-        f"{temp_paths}\nserver {{listen {HOST}:{proxy_port};\n{site}\n}} {tls_server} }}\n")
+        f"{temp_paths}\nserver {{listen {HOST}:{proxy_port};\n{site}\n}} {tls_server} {personal_server} }}\n")
     stack.enter_context(service("nginx", ["nginx", "-p", str(work) + "/", "-c", nginx_config,
                                           "-g", "daemon off;"], proxy_port, work))
     check_flow("nginx HTTP and Redis expiry", proxy_port, env, fixture, ttl=True)
@@ -179,7 +185,7 @@ def run(work, stack, binary):
         f"FROM members WHERE name='{username}' ON DUPLICATE KEY UPDATE count=12", database)
     sql("UPDATE model_route_usage SET count=12 WHERE member=(SELECT id FROM members "
         f"WHERE name='{username}') AND day=DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR) AND importing=1", database)
-    subprocess.run(["node", ROOT / "backend/tests/byok-flow.mjs", fixture, str(tls_port), str(proxy_port)],
+    subprocess.run(["node", ROOT / "backend/tests/byok-flow.mjs", fixture, str(tls_port), str(proxy_port), str(byok_tls)],
                    env=env, check=True, timeout=360)
     statuses = (work / "status.log").read_text().splitlines()
     if "413 upstream=-" not in statuses or "200 upstream=200" not in statuses:

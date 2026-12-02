@@ -336,6 +336,49 @@ async function sendDocument(data, mime, consent = true) {
 }
 const nativeCalls = [];
 let nativePdf;
+const parallelPdf = samplePdf(7);
+const parallelFileData = 'data:application/pdf;base64,' + parallelPdf.toString('base64');
+let parallelCalls = 0, releaseImports;
+const importGate = new Promise(resolve => { releaseImports = resolve; });
+async function verifyParallelImports() {
+  const {session} = await newMember('parallel');
+  const headers = {Authorization:'Bearer ' + session.token,'Content-Type':'application/pdf'};
+  const archive = await api(session.token,'GET','archive');
+  assert.equal(archive.importConcurrency,3);
+  const sources = [];
+  for (let index = 0; index < 9; ++index) {
+    const source = await fetch(base + '/api/report/source?name=fixture-' + index + '.pdf', {method:'POST',headers,body:parallelPdf});
+    assert.equal(source.status,200);
+    sources.push((await source.json()).sourceId);
+  }
+  const recognize = source => fetch(base + '/api/import/draft?provider=GPT&consent=true&id=' + source, {method:'POST',headers});
+  const first = Promise.all(sources.slice(0,3).map(recognize));
+  try {
+    const deadline = Date.now() + 6000;
+    while (parallelCalls < 3 && Date.now() < deadline) await delay(25);
+    assert.equal(parallelCalls,3,'three distinct original files should reach the provider together');
+    const busy = await recognize(sources[3]);
+    assert.equal(busy.status,503);
+    assert.equal(busy.headers.get('x-healthykeep-import-busy'),'1');
+    assert.ok(Number(busy.headers.get('retry-after')) > 0);
+    assert.equal((await recognize(sources[0])).status,409);
+  } finally { releaseImports(); }
+  for (const response of await first) {
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).attempts,2);
+  }
+  const pending = await api(session.token,'GET','import/pending');
+  assert.deepEqual(pending.sources.map(item => item.id).sort(),sources.slice(0,3).sort());
+  for (const source of sources.slice(3,5)) assert.equal((await recognize(source)).status,200);
+  assert.equal(parallelCalls,10,'busy and duplicate requests must not consume the platform quota');
+  const nearLimit = await Promise.all(sources.slice(5,8).map(recognize));
+  assert.ok(nearLimit.every(response => [200,429].includes(response.status)));
+  assert.ok(nearLimit.some(response => response.status === 429));
+  const exhausted = await recognize(sources[8]);
+  assert.equal(exhausted.status,429);
+  assert.equal(exhausted.headers.get('x-healthykeep-import-busy'),null);
+  assert.equal(parallelCalls,12);
+}
 const relay=http.createServer(async(req,res)=>{
   const chunks=[];
   for await (const chunk of req) chunks.push(chunk);
@@ -369,6 +412,14 @@ const relay=http.createServer(async(req,res)=>{
   const reviewing = instruction === prompts.transcription + '\n' + prompts.conflictReview;
   const importing = reviewing || instruction === prompts.transcription;
   assert.ok(importing || [prompts.standardMatching,prompts.summary,prompts.trend].includes(instruction));
+  const payload = request.messages[1].content;
+  if (importing && Array.isArray(payload) && payload.some(part => part.file?.file_data === parallelFileData)) {
+    ++parallelCalls;
+    await importGate;
+    const content = JSON.stringify({day:'2025-01-01',sex:'unknown',metrics:[metric('62')]});
+    res.setHeader('Content-Type','application/json');
+    return res.end(JSON.stringify({choices:[{message:{content}}]}));
+  }
   if (reviewing) {
     const input = request.messages[1].content;
     const review = JSON.parse(Array.isArray(input) ? input.find(part=>part.type==='text').text : input);
@@ -455,6 +506,7 @@ const relay=http.createServer(async(req,res)=>{
 });
 await new Promise(resolve=>relay.listen(Number(process.env.TEST_RELAY_PORT||18400),'127.0.0.1',resolve));
 try {
+  await verifyParallelImports();
   const selector={provider:'DeepSeek',consent:true};
   const draft=await api(alice,'POST','import/draft',{...selector,text:'合成报告'});
   assert.equal(draft.attempts,3);

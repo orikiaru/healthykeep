@@ -5,13 +5,13 @@ import { prepareReportFile } from "./report-compression.js";
 import { storePdfSource } from "./report-source.js";
 
 const agreed = ref(false), started = ref(false);
-const props = defineProps({ files: Array, provider: String, providers: Array, providerLabel: Function, api: Function });
+const props = defineProps({ files: Array, provider: String, providers: Array, providerLabel: Function, api: Function, concurrency: Number });
 const selectedProvider = ref(props.providers.includes(props.provider) ? props.provider : props.providers[0]);
 const emit = defineEmits(["resume", "back", "preview"]);
 const rows = reactive(props.files.map(file => ({ file, source: null, draft: null, state: "ready", progress: null, error: "", controller: null })));
 let active = true;
 async function run(row) {
-  if (row.state === "checking" || row.state === "preparing" || row.state === "uploading" || row.state === "recognizing") return;
+  if (row.controller) return;
   const controller = new AbortController();
   row.controller = controller;
   row.error = "";
@@ -37,14 +37,25 @@ async function run(row) {
       row.source = await storePdfSource(props.api, row.file, controller.signal);
       controller.signal.throwIfAborted();
     }
-    row.state = "recognizing";
     const query = new URLSearchParams({provider: selectedProvider.value, consent: "true", id: String(row.source.id)});
-    row.attempted = true;
-    const draft = await props.api("/api/import/draft?" + query, {
-      method: "POST", headers: {"Content-Type": row.file.type, Accept: "text/event-stream"}, body: prepared === row.file ? undefined : prepared, signal: controller.signal,
-    }, state => {
-      if (active && !controller.signal.aborted) row.progress = {...state, received: performance.now()};
-    });
+    let draft;
+    while (true) {
+      controller.signal.throwIfAborted();
+      row.state = "recognizing";
+      row.attempted = true;
+      try {
+        draft = await props.api("/api/import/draft?" + query, {
+          method: "POST", headers: {"Content-Type": row.file.type, Accept: "text/event-stream"}, body: prepared === row.file ? undefined : prepared, signal: controller.signal,
+        }, state => {
+          if (active && !controller.signal.aborted) row.progress = {...state, received: performance.now()};
+        });
+        break;
+      } catch (error) {
+        if (!error.importRetrySeconds) throw error;
+        row.state = "waiting";
+        await new Promise(resolve => setTimeout(resolve, error.importRetrySeconds * 1000));
+      }
+    }
     if (!draft.metrics?.length) throw Error("文件中未识别到指标，可返回手动录入。");
     if (!controller.signal.aborted) { row.draft = draft; row.state = "done"; }
   } catch (error) {
@@ -56,7 +67,7 @@ async function run(row) {
 }
 function pump() {
   if (!active) return;
-  let available = 1 - rows.filter(row => row.state === "checking" || row.state === "preparing" || row.state === "uploading" || row.state === "recognizing").length;
+  let available = props.concurrency - rows.filter(row => row.controller).length;
   for (const row of rows) {
     if (available <= 0) break;
     if (row.state === "queued") { available--; void run(row); }
@@ -78,7 +89,7 @@ onBeforeUnmount(() => { active = false; rows.forEach(row => row.controller?.abor
 </script>
 <template>
   <section class="batch-import">
-    <p>每份 PDF 单独保存原件并识别；依次处理每份文件，常规报告尽量压缩至 100 KB 后发送。返回后已提交的识别会在后台继续，尚未开始的文件需要重新选择。</p>
+    <p>最多同时处理 {{ concurrency }} 份 PDF，其余文件排队等待。每份单独保存原件，常规报告尽量压缩至 100 KB 后识别。返回档案后，服务端已接收的识别会继续，排队的文件需要重新选择。</p>
     <template v-if="providers.length">
       <label>识别模型<select v-model="selectedProvider" :disabled="started" @change="agreed = false"><option v-for="name in providers" :key="name" :value="name">{{ providerLabel(name) }}</option></select></label>
       <label><input v-model="agreed" type="checkbox" :disabled="started" />同意将所选 PDF 发送给 {{ providerLabel(selectedProvider) }}</label>
@@ -93,6 +104,7 @@ onBeforeUnmount(() => { active = false; rows.forEach(row => row.controller?.abor
       <p v-else-if="row.state === 'resolved'">已处理</p>
       <p v-else-if="row.state === 'preparing'" role="status">正在准备文件…</p>
       <p v-else-if="row.state === 'uploading'" role="status">正在上传原件…</p>
+      <p v-else-if="row.state === 'waiting'" role="status">正在等待可用识别名额…</p>
       <RecognitionProgress v-else-if="row.state === 'recognizing'" :state="row.progress" />
       <p v-else-if="row.state === 'done'">识别完成，待确认</p>
       <p v-else role="alert">识别失败：{{ row.error }}</p>

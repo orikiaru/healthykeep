@@ -125,6 +125,16 @@ std::vector<std::string> ModelService::Providers()
 	return vProviders;
 }
 
+std::vector<std::string> ModelService::KeyProviders()
+{
+	auto vProviders = Providers();
+	if (std::find(vProviders.begin(), vProviders.end(), "GPT") == vProviders.end())
+	{
+		vProviders.push_back("GPT");
+	}
+	return vProviders;
+}
+
 std::string ModelService::PersonalModel(const std::string& sProvider)
 {
 	for (const auto& stRoute : CompatibleRoutes())
@@ -166,7 +176,12 @@ static std::string PlatformFilesUrl()
 std::vector<std::string> ModelService::DocumentProviders(bool bPersonalDeepSeek, bool bPersonalGpt)
 {
 	std::vector<std::string> vResult;
-	for (const auto& sProvider : Providers())
+	auto vProviders = Providers();
+	if (bPersonalGpt && std::find(vProviders.begin(), vProviders.end(), "GPT") == vProviders.end())
+	{
+		vProviders.push_back("GPT");
+	}
+	for (const auto& sProvider : vProviders)
 	{
 		const char* pSetting = sProvider == "GPT" ? "HEALTHYKEEP_GPT_DOCUMENTS" : "HEALTHYKEEP_DEEPSEEK_DOCUMENTS";
 		bool bEnabled = ServiceSettings::Environment(pSetting) == "1" || (sProvider == "DeepSeek" && PlatformDeepSeekFiles());
@@ -891,7 +906,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::SuggestStandard(uint64_t iActo
 
 std::string ModelService::ModelName(const std::string& sProvider)
 {
-	const auto vProviders = Providers();
+	const auto vProviders = KeyProviders();
 	RequestError::Check(std::find(vProviders.begin(), vProviders.end(), sProvider) != vProviders.end(), 400, "模型未开放");
 	for (const auto& stRoute : CompatibleRoutes())
 	{
@@ -922,7 +937,6 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDraft(uint64_t iMemberId
 			return (iByte & 0xc0) != 0x80;
 		});
 		RequestError::Check(iCount > 0 && iCount <= 30000, 400, "请提供 1 至 30000 字的报告");
-		ModelSlot stSlot(m_stModelInUse);
 		stResult = co_await Import(iMemberId, stRoute, sSource, {}, pProgress);
 		co_return ServiceStatus{};
 	}
@@ -942,7 +956,6 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMembe
 		const bool bPersonalDeepSeek = stRoute.sProvider == "DeepSeek" && !stRoute.sApiKey.empty();
 		const auto vProviders = DocumentProviders(bPersonalDeepSeek, stRoute.sProvider == "GPT" && !stRoute.sApiKey.empty());
 		RequestError::Check(std::find(vProviders.begin(), vProviders.end(), stSelection.sProvider) != vProviders.end(), 400, "所选模型未启用原件识别");
-		ModelSlot stSlot(m_stModelInUse);
 		if (stRoute.sProvider == "DeepSeek" && sMimeType == "application/pdf" && (bPersonalDeepSeek || PlatformDeepSeekFiles()))
 		{
 			const auto sFilesUrl = bPersonalDeepSeek ? ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_FILES_URL", "https://api.deepseek.com/files") : PlatformFilesUrl();
