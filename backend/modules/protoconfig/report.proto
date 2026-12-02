@@ -280,6 +280,7 @@ rpcdata ProviderKeyStatus json {
 rpcdata AnalysisList json {
     0 [json entries] vector<AnalysisEntry> vEntries;
     1 [json hasMore] bool bHasMore;
+    2 [json total] uint64_t iTotal;
 }
 
 rpcdata PendingImportList json {

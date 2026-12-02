@@ -5,6 +5,9 @@
 .workspace-toolbar { align-items: center; flex-wrap: wrap; gap: 10px 16px; background: white; border: 1px solid #d4dfda; border-radius: 8px; padding: 12px 16px; }
 .workspace-toolbar label { display: flex; align-items: center; gap: 6px; }
 .toolbar-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.archive-links { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+.archive-links button { background: white; border: 1px solid #cfddd6; }
+.archive-links button:hover, .archive-links button:focus-visible { background: #e9f2ed; }
 .back { display: block; margin: -12px 0 14px; padding-left: 0; }
 #importer select { margin: 8px 0 12px; max-width: 100%; }
 

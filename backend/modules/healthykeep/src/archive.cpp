@@ -276,13 +276,20 @@ OI::Coro::TaskResult<int32_t> ArchiveMgr::SaveSummary(uint64_t iMemberId, const 
 OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ListAnalyses(uint64_t iMemberId, uint64_t iBefore, OI::RpcData::AnalysisList& stResult)
 {
 	std::vector<OI::Db::Parameter> vParams{OI::Db::Parameter(iMemberId)};
-	std::string sSql = "SELECT id,title,provider,scope,through_day,context_day,created_at FROM analysis_history WHERE member=?";
+	const std::string sHistory = " FROM analysis_history h JOIN summaries s ON s.member=h.member AND s.fingerprint=h.fingerprint WHERE h.member=?";
+	std::string sSql = "SELECT h.id,h.title,h.provider,h.scope,h.through_day,h.context_day,h.created_at" + sHistory;
 	if (iBefore)
 	{
-		sSql += " AND id<?";
+		sSql += " AND h.id<?";
 		vParams.emplace_back(iBefore);
 	}
-	auto stPage = co_await Query(sSql + " ORDER BY id DESC LIMIT 21", std::move(vParams));
+	OI::Db::Batch stBatch;
+	stBatch.Add("SELECT COUNT(*) AS total" + sHistory, {OI::Db::Parameter(iMemberId)});
+	stBatch.Add(sSql + " ORDER BY h.id DESC LIMIT 21", std::move(vParams));
+	std::vector<OI::Db::Result> vResults;
+	co_await Transaction(std::move(stBatch), vResults);
+	stResult.iTotal = vResults.at(0).vRows.at(0).at("total").as_uint64();
+	const auto& stPage = vResults.at(1);
 	stResult.bHasMore = stPage.vRows.size() > 20;
 	for (const auto& stRow : stPage.vRows)
 	{
@@ -350,6 +357,7 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ReadPendingImport(uint64_t iMemb
 	RequestError::Check(!stRows.vRows.empty(), 404, "待确认草稿不存在");
 	OI::RpcData::PendingImportRow stRow;
 	RequestError::Check(stRow.FromDbMap(stRows.vRows.front().mCells) && OI::Rpc::FromJsonText(stRow.sDraft, stResult), 503, "待确认草稿无效");
+	IndicatorCatalog::DeduplicateDraft(stResult.vMetrics);
 	co_return ServiceStatus{};
 }
 

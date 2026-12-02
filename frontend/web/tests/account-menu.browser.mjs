@@ -23,7 +23,7 @@ async function mockAccountApi(page, member, admin) {
     "POST /api/auth/token": { token: "account-menu-fixture", admin },
     "GET /api/archive": { member, admin, reports: [], providers: ["DeepSeek"] },
     "GET /api/import/pending": {sources:[]},
-    "GET /api/analysis/history": {entries:[],hasMore:false},
+    "GET /api/analysis/history": {entries:[],hasMore:false,total:0},
     "GET /api/standards": { standards: [] },
     "DELETE /api/auth/token": {},
   };
@@ -298,6 +298,7 @@ describe("工作台账号菜单", () => {
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
+      await page.getByRole("button",{name:/核对未确认表单/}).click();
       await page.getByRole("button",{name:"核对表单"}).click();
       assert.equal(await page.getByLabel("指标来源").inputValue(),"43");
       assert.equal(await page.getByLabel("体检日期").inputValue(),"2023-11-26");
@@ -336,6 +337,7 @@ describe("工作台账号菜单", () => {
       }
       await page.goto(url);
       await signIn();
+      await page.getByRole("button",{name:/核对未确认表单/}).click();
       await page.getByRole("button",{name:"核对表单"}).click();
       const discard = page.getByRole("button",{name:"删除整份表单"});
       page.once("dialog",dialog => dialog.dismiss());
@@ -357,23 +359,26 @@ describe("工作台账号菜单", () => {
     } finally { await page.close(); }
   });
 
-  it("待确认列表断网恢复后收起，历史空正文结束加载", async () => {
+  it("待确认列表断网后可重试，历史空正文结束加载", async () => {
     const page = await browser.newPage();
     try {
       await mockAccountApi(page,"member",false);
-      let attempts = 0;
-      await page.route("**/api/import/pending",route => ++attempts === 1 ? route.abort("failed") : route.fulfill({json:{sources:[]}}));
-      await page.route("**/api/analysis/history",route => route.fulfill({json:{entries:[{id:9,title:"早期分析记录"}],hasMore:false}}));
+      let recover = false;
+      await page.route("**/api/import/pending",route => recover ? route.fulfill({json:{sources:[]}}) : route.abort("failed"));
+      await page.route("**/api/analysis/history",route => route.fulfill({json:{entries:[{id:9,title:"早期分析记录"}],hasMore:false,total:1}}));
       await page.route("**/api/analysis/detail?id=9",route => route.fulfill({json:{summary:""}}));
       await page.goto(url);
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
+      await page.getByRole("button",{name:/核对未确认表单/}).click();
       const panel = page.locator(".pending-imports");
       await panel.getByText("网络连接失败，请重试。",{exact:false}).waitFor();
+      recover = true;
       await panel.getByRole("button",{name:"重新读取"}).click();
-      await panel.waitFor({state:"hidden"});
-      await page.getByText("历史分析记录",{exact:true}).click();
+      await panel.getByText("暂无待确认表单。").waitFor();
+      await page.getByRole("button",{name:"← 返回档案"}).click();
+      await page.getByRole("button",{name:/查看历史记录/}).click();
       await page.getByRole("button",{name:"早期分析记录"}).click();
       await page.getByText("这条记录没有分析正文。").waitFor();
     } finally { await page.close(); }
@@ -416,7 +421,7 @@ describe("工作台账号菜单", () => {
       await page.route("**/api/analysis/history", route => {
         ++lists;
         return route.fulfill({json:{entries:[{id:41,title:"中性粒细胞绝对值比对",provider:"DeepSeek",scope:"source",
-          throughDay:"2023-11-26",contextDay:"2019-01-08、2023-11-26",createdAt:1700000000}],hasMore:false}});
+          throughDay:"2023-11-26",contextDay:"2019-01-08、2023-11-26",createdAt:1700000000}],hasMore:false,total:1}});
       });
       await page.route("**/api/analysis/detail?id=41", route => {
         ++details;
@@ -430,20 +435,87 @@ describe("工作台账号菜单", () => {
       await loaded;
       assert.equal(lists,1);
       assert.equal(details,0);
-      await page.getByText("历史分析记录",{exact:true}).click();
+      await page.getByRole("button",{name:/查看历史记录/}).click();
       await page.getByRole("button",{name:/年.*月.*日.*时.*分.*秒.*中性粒细胞绝对值比对/}).click();
-      await page.getByText("测试用历史分析正文").waitFor();
-      assert.equal(await page.getByText("第二条结论",{exact:true}).count(),0);
-      await page.getByRole("button",{name:"下一条"}).click();
-      await page.getByText("第二条结论",{exact:true}).waitFor();
-      await page.getByRole("button",{name:"上一条"}).click();
-      await page.getByText("测试用历史分析正文",{exact:true}).waitFor();
+      const answer = page.locator(".analysis-answer");
+      await answer.waitFor();
+      assert.deepEqual(await answer.locator(":scope > *").allTextContents(),["变化","测试用历史分析正文","第二条结论"]);
+      assert.equal(await answer.locator("strong").textContent(),"第二条结论");
+      assert.equal(await page.getByRole("button",{name:"下一条"}).count(),0);
       assert.equal(details,1);
       await page.getByRole("button",{name:"返回记录列表"}).click();
       assert.equal(await page.getByText("测试用历史分析正文").count(),0);
     } finally {
       await page.close();
     }
+  });
+
+  it("档案入口展示完整数量，待确认列表与跨页历史均可进入和返回", async () => {
+    const page = await browser.newPage();
+    try {
+      await mockAccountApi(page,"member",false);
+      const pendingRows = [
+        {id:43,name:"第一份待确认.pdf",mimeType:"application/pdf"},
+        {id:44,name:"第二份待确认.pdf",mimeType:"application/pdf"}
+      ];
+      await page.route("**/api/import/pending",route => route.fulfill({json:{sources:pendingRows}}));
+      const calls = [];
+      const entries = Array.from({length:23},(_,i)=>({id:23-i,title:`合成历史 ${23-i}`}));
+      await page.route("**/api/analysis/history**",route => {
+        const cursor = new URL(route.request().url()).searchParams.get("id");
+        calls.push(cursor);
+        if (cursor === null) return route.fulfill({json:{entries:entries.slice(0,20),hasMore:true,total:23}});
+        assert.equal(cursor,"4");
+        return route.fulfill({json:{entries:entries.slice(20),hasMore:false,total:23}});
+      });
+      await page.route("**/api/analysis/detail?id=1",route => route.fulfill({json:{summary:
+        "# 首段标题\n- 第一条完整内容\n- **第二条完整内容**\n# 末段标题\n- 最后一条完整内容"}}));
+      await page.goto(url);
+      await page.getByLabel("账号",{exact:true}).fill("member");
+      await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      await page.getByRole("button",{name:"核对未确认表单（2）",exact:true}).waitFor();
+      await page.getByRole("button",{name:"查看历史记录（23）",exact:true}).waitFor();
+      assert.deepEqual(calls,[null],"档案只应请求历史首页，不预取其余页");
+      await page.getByRole("button",{name:"核对未确认表单（2）",exact:true}).click();
+      await page.getByRole("heading",{name:"待确认的 PDF 表单"}).waitFor();
+      await page.getByText("第一份待确认.pdf").waitFor();
+      await page.getByText("第二份待确认.pdf").waitFor();
+      await page.getByRole("button",{name:"← 返回档案"}).click();
+      await page.getByRole("button",{name:"查看历史记录（23）",exact:true}).click();
+      await page.getByRole("heading",{name:"历史分析记录"}).waitFor();
+      await page.getByRole("button",{name:"合成历史 23",exact:true}).waitFor();
+      await page.getByRole("button",{name:"合成历史 1",exact:true}).click();
+      const answer = page.locator(".analysis-answer");
+      await answer.waitFor();
+      assert.deepEqual(await answer.locator(":scope > *").allTextContents(),["首段标题","第一条完整内容","第二条完整内容","末段标题","最后一条完整内容"]);
+      assert.ok(calls.includes("4"),"应根据首页最后一项的 id 获取第二页");
+      await page.getByRole("button",{name:"返回记录列表"}).click();
+      await page.getByRole("button",{name:"合成历史 1",exact:true}).waitFor();
+      await page.getByRole("button",{name:"← 返回档案"}).click();
+      await page.getByRole("button",{name:"查看历史记录（23）",exact:true}).waitFor();
+    } finally { await page.close(); }
+  });
+
+  it("两个档案入口在空列表时仍可用且不显示数量", async () => {
+    const page = await browser.newPage();
+    try {
+      await mockAccountApi(page,"member",false);
+      await page.goto(url);
+      await page.getByLabel("账号",{exact:true}).fill("member");
+      await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+      const requests = [page.waitForResponse(r=>r.url().endsWith("/api/import/pending")),
+        page.waitForResponse(r=>r.url().endsWith("/api/analysis/history"))];
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      await Promise.all(requests);
+      await page.getByRole("button",{name:"核对未确认表单",exact:true}).click();
+      await page.getByText("暂无待确认表单。").waitFor();
+      await page.getByRole("button",{name:"← 返回档案"}).click();
+      await page.getByRole("button",{name:"查看历史记录",exact:true}).click();
+      await page.getByText("暂无分析记录。").waitFor();
+      await page.getByRole("button",{name:"← 返回档案"}).click();
+      await page.getByRole("heading",{name:"健康体检报告"}).waitFor();
+    } finally { await page.close(); }
   });
 
   it("趋势分析只提供三档，所选日期、预览和确认范围同步", async () => {

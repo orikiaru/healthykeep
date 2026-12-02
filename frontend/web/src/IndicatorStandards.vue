@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import BatchStandards from "./BatchStandards.vue";
 
 const props = defineProps({
   providerLabel: { type: Function, required: true },
@@ -20,7 +21,7 @@ const policy = ref("numeric"), keywords = ref("");
 const sexScope = ref("all"), subjectSex = ref("unknown");
 const scopeLabels = { all: "男女通用", male: "仅男性", female: "仅女性" };
 const removeKeywords = ref([]);
-const loading = ref(false), saving = ref(false), suggesting = ref(false);
+const loading = ref(false), saving = ref(false), suggesting = ref(false), batchBusy = ref(false);
 const message = ref(""), error = ref("");
 const policyLabels = { numeric: "数值", qualitative: "定性", pressure: "血压" };
 const lifetime = new AbortController();
@@ -109,7 +110,7 @@ function resetTarget() {
   sexScope.value = "all";
 }
 function openMode(next, item) {
-  if (saving.value || (next !== "browse" && !props.admin)) return;
+  if (saving.value || batchBusy.value || (next !== "browse" && !props.admin)) return;
   clearSuggestion();
   resetTarget();
   mode.value = next;
@@ -219,9 +220,10 @@ async function save() {
       <div><h1>指标标准库</h1><p>{{ admin ? "维护体检项目的分组、标准名称和别名关键词。" : "可查看标准项目和别名关键词。仅管理员可修改。" }}</p></div>
     </div>
     <div v-if="admin" class="standards-actions">
-      <button type="button" :aria-pressed="mode === 'browse'" :disabled="saving || loading" @click="openMode('browse')">浏览标准库</button>
-      <button type="button" :aria-pressed="mode === 'create'" :disabled="saving || loading" @click="openMode('create')">新建标准项目</button>
-      <button type="button" :aria-pressed="mode === 'match'" :disabled="saving || loading" @click="openMode('match')">归类检查关键词</button>
+      <button type="button" :aria-pressed="mode === 'browse'" :disabled="saving || loading || batchBusy" @click="openMode('browse')">浏览标准库</button>
+      <button type="button" :aria-pressed="mode === 'create'" :disabled="saving || loading || batchBusy" @click="openMode('create')">新建标准项目</button>
+      <button type="button" :aria-pressed="mode === 'match'" :disabled="saving || loading || batchBusy" @click="openMode('match')">归类检查关键词</button>
+      <button type="button" :aria-pressed="mode === 'batch'" :disabled="saving || loading || batchBusy" @click="openMode('batch')">批量归类</button>
     </div>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="error" role="alert" class="standards-error">{{ error }}
@@ -245,6 +247,9 @@ async function save() {
         </div>
       </section>
     </template>
+    <BatchStandards v-else-if="admin && mode === 'batch'" :reports="reports" :standards="standards" :providers="providers"
+      :provider-label="providerLabel" :api="api" :save-standard="saveStandard" @back="openMode('browse')"
+      @busy="batchBusy = $event" @saved="standards = $event.standards || standards" />
     <form v-else-if="admin" class="standard-form" @submit.prevent="save">
       <fieldset :disabled="saving">
         <legend>{{ mode === 'match' ? '归类检查关键词' : mode === 'create' ? '新建标准项目' : '维护标准项目' }}</legend>

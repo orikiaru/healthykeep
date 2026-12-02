@@ -211,7 +211,7 @@ Json::Value ModelService::DecodeModelObject(std::string sText)
 	return stJson;
 }
 
-ModelService::DraftPass ModelService::ValidateDraft(std::string sText, const DraftPass* pBaseline, const std::vector<std::string>& vConflicts)
+ModelService::DraftPass ModelService::ValidateDraft(std::string sText, const DraftPass* pBaseline, const std::vector<std::string>& vConflicts, bool bPdf)
 {
 	auto stJson = DecodeModelObject(std::move(sText));
 	if (stJson["metrics"].isArray())
@@ -234,6 +234,10 @@ ModelService::DraftPass ModelService::ValidateDraft(std::string sText, const Dra
 	RequestError::Check(stCanonical == stJson, 422, "模型指标字段与协议不符");
 	RequestError::Check(stDraft.sDay.empty() || ReportDate::Valid(stDraft.sDay), 422, "日期格式错误");
 	RequestError::Check(stDraft.sSex == "male" || stDraft.sSex == "female" || stDraft.sSex == "unknown", 422, "体检人性别格式错误");
+	if (bPdf && !stDraft.vMetrics.empty())
+	{
+		IndicatorCatalog::DeduplicateDraft(stDraft.vMetrics);
+	}
 	DraftPass stPass;
 	stPass.sDay = stDraft.sDay;
 	stPass.sSex = stDraft.sSex;
@@ -273,7 +277,7 @@ ModelService::DraftPass ModelService::ValidateDraft(std::string sText, const Dra
 	return stPass;
 }
 
-OI::RpcData::ImportResult ModelService::Reconcile(const std::vector<DraftPass>& vPasses, std::vector<std::string>& vConflicts)
+OI::RpcData::ImportResult ModelService::Reconcile(const std::vector<DraftPass>& vPasses, std::vector<std::string>& vConflicts, bool bPdf)
 {
 	std::set<std::string> vKeys;
 	for (const auto& stPass : vPasses)
@@ -323,7 +327,10 @@ OI::RpcData::ImportResult ModelService::Reconcile(const std::vector<DraftPass>& 
 				}
 				const auto& stFirst = firstIt->second;
 				const auto& stSecond = secondIt->second;
-				if (std::tie(stFirst.sName, stFirst.sValue, stFirst.sUnit, stFirst.sReference) == std::tie(stSecond.sName, stSecond.sValue, stSecond.sUnit, stSecond.sReference))
+				const bool bSameReference = stFirst.sReference == stSecond.sReference ||
+				                            (bPdf && IndicatorCatalog::SameReference(stFirst.sReference, stSecond.sReference));
+				const bool bSameValue = stFirst.sValue == stSecond.sValue || (bPdf && IndicatorCatalog::SameValue(stFirst.sValue, stSecond.sValue));
+				if (stFirst.sName == stSecond.sName && stFirst.sUnit == stSecond.sUnit && bSameValue && bSameReference)
 				{
 					stResult.vMetrics.push_back(stFirst);
 					if (stFirst.iSourcePage != stSecond.iSourcePage)
@@ -574,7 +581,7 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 		try
 		{
 			const auto* pBaseline = vConflicts.empty() ? nullptr : &vPasses.front();
-			vPasses.push_back(ValidateDraft(sAnswer, pBaseline, vConflicts));
+			vPasses.push_back(ValidateDraft(sAnswer, pBaseline, vConflicts, sMimeType == "application/pdf"));
 		}
 		catch (const std::exception&)
 		{
@@ -582,7 +589,7 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 		}
 		if (vPasses.size() >= 2)
 		{
-			auto stResult = Reconcile(vPasses, vConflicts);
+			auto stResult = Reconcile(vPasses, vConflicts, sMimeType == "application/pdf");
 			if (vConflicts.empty() && !stResult.vMetrics.empty())
 			{
 				stResult.iAttempts = iAttempt;

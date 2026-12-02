@@ -48,10 +48,20 @@ class ReportIntake
 			}
 		};
 		fnFill(stSaved.sUnit, stInput.sUnit, "单位");
-		fnFill(stSaved.sReference, stInput.sReference, "参考值");
+		const bool bSameSource = stSaved.iSourceId && stSaved.iSourceId == stInput.iSourceId;
+		const bool bEquivalentReference = bSameSource && stSaved.sName == stInput.sName && IndicatorCatalog::SameReading(stSaved, stInput) && stSaved.sUnit == stInput.sUnit && IndicatorCatalog::SameReference(stSaved.sReference, stInput.sReference);
+		if (!bEquivalentReference)
+		{
+			fnFill(stSaved.sReference, stInput.sReference, "参考值");
+		}
 		if (!stSaved.iSourceId && stInput.iSourceId)
 		{
 			stSaved.iSourceId = stInput.iSourceId;
+			stSaved.iSourcePage = stInput.iSourcePage;
+			bChanged = true;
+		}
+		else if (bEquivalentReference && !stSaved.iSourcePage && stInput.iSourcePage)
+		{
 			stSaved.iSourcePage = stInput.iSourcePage;
 			bChanged = true;
 		}

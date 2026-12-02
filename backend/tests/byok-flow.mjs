@@ -29,6 +29,23 @@ await call("POST", "/api/auth/register", "", credentials);
 const account = (await call("GET", "/api/admin/accounts", owner)).data().accounts.find(row => row.username === credentials.username);
 await call("POST", "/api/admin/review", owner, {id: account.id, status: "approved"});
 const other = await login(credentials);
+// Historical metadata may outlive the cached report text after a report is deleted.
+const fixtureMember = Number(account.id);
+assert.ok(Number.isSafeInteger(fixtureMember) && fixtureMember > 0);
+const testHistory = Array.from({length:24}, (_,index) => `'archive-list-${index}'`);
+sql("INSERT INTO analysis_history(member,fingerprint,title,provider,scope,through_day,context_day,created_at) VALUES " +
+  testHistory.map(fingerprint => `(${fixtureMember},${fingerprint},${fingerprint},'GPT','metric','','',1)`).join(","));
+sql("INSERT INTO summaries(member,fingerprint,summary) VALUES " +
+  testHistory.slice(0,23).map(fingerprint => `(${fixtureMember},${fingerprint},'fixture')`).join(","));
+const firstHistory = (await call("GET", "/api/analysis/history", other)).data();
+assert.equal(firstHistory.total,23);
+assert.equal(firstHistory.entries.length,20);
+assert.equal(firstHistory.hasMore,true);
+const restHistory = (await call("GET", "/api/analysis/history?id=" + firstHistory.entries.at(-1).id, other)).data();
+assert.equal(restHistory.total,23);
+assert.equal(restHistory.hasMore,false);
+assert.deepEqual([...firstHistory.entries, ...restHistory.entries].map(row => row.title),
+  Array.from({length:23},(_,index) => "archive-list-" + (22-index)));
 const path = keyPath + "GPT";
 const plain = "fixture-" + randomBytes(24).toString("hex");
 let streamRound = 0, dsPass = 0, releaseFirst;
@@ -38,6 +55,7 @@ pdf.write("%PDF-1.7");
 const png = Buffer.from("89504e470d0a1a0a", "hex");
 const gptPdf = Buffer.from("%PDF-1.7\n% synthetic fixture\n%%EOF\n");
 let gptDocuments = 0;
+let gptDuplicateFixture = false;
 let releaseDraft;
 let uploadCount = 0, deleteCount = 0, pdfRounds = 0, imageRounds = 0, rejectChat = false;
 const upstream = https.createServer({
@@ -85,6 +103,22 @@ const upstream = https.createServer({
       }
       ++gptDocuments;
       res.setHeader("Content-Type", "application/json");
+      if (gptDuplicateFixture === "oversize" || gptDuplicateFixture === "long") {
+        const row = {name:"合成项目",value:"0.46",unit:"L/L",reference:gptDuplicateFixture === "long" ? "1".repeat(81) : "0.4~0.5",sourcePage:1};
+        const metrics = Array.from({length:gptDuplicateFixture === "oversize" ? 251 : 1}, () => row);
+        return res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({day:"2017-02-28",sex:"unknown",metrics})}}]}));
+      }
+      if (gptDuplicateFixture) {
+        const ref = gptDocuments % 2 ? "0.40～0.50 L/L" : "0.4 ~ 0.5 L/L";
+        const metrics = [
+          {name:"合成项目",value:gptDocuments % 2 ? "0.460" : "0.46",unit:"L/L",reference:ref,sourcePage:0},
+          {name:"合成项目",value:"0.46",unit:"L/L",reference:"0.4~0.5 L/L",sourcePage:0},
+          {name:"合成项目",value:"0.46",unit:"L/L",reference:"0.4 至 0.5 L/L",sourcePage:2},
+          {name:"合成项目",value:"0.46",unit:"L/L",reference:"0.4~0.6 L/L",sourcePage:3},
+          {name:"合成项目",value:"0.47",unit:"L/L",reference:ref,sourcePage:4}
+        ];
+        return res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({day:"2017-02-28",sex:"unknown",metrics})}}]}));
+      }
       return res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({day:"",sex:"unknown",metrics:[{name:"体重",value:"60",unit:"kg",reference:""}]})}}]}));
     }
     assert.equal(input.model, "deepseek-flash");
@@ -212,6 +246,73 @@ try {
   assert.equal(gptDocument.status, 200);
   assert.equal((await gptDocument.json()).attempts, 2);
   assert.equal(gptDocuments, 4);
+  const stagedGpt = await fetch("https://localhost:" + tlsPort + "/api/report/source?name=duplicates.pdf", {
+    method:"POST", headers:{Authorization:"Bearer " + owner, "Content-Type":"application/pdf"}, body:gptPdf
+  });
+  assert.equal(stagedGpt.status, 200);
+  const gptSourceId = (await stagedGpt.json()).sourceId;
+  gptDuplicateFixture = true;
+  const duplicates = await fetch("https://localhost:" + tlsPort + "/api/import/draft?provider=GPT&consent=true&id=" + gptSourceId, {
+    method:"POST", headers:{Authorization:"Bearer " + owner, "Content-Type":"application/pdf"}
+  });
+  assert.equal(duplicates.status, 200);
+  const recognizedDuplicates = await duplicates.json();
+  assert.equal(recognizedDuplicates.attempts, 2);
+  assert.deepEqual(recognizedDuplicates.metrics.map(m => [m.value,m.reference,m.sourcePage]), [
+    ["0.460","0.40～0.50 L/L",2], ["0.46","0.4~0.6 L/L",3], ["0.47","0.40～0.50 L/L",4]
+  ]);
+  gptDuplicateFixture = false;
+  const legacy = {day:"2017-02-28",sex:"unknown",attempts:2,metrics:[
+    {name:"合成项目",value:"0.460",unit:"L/L",reference:"0.40～0.50 L/L",sourcePage:0},
+    {name:"合成项目",value:"0.46",unit:"L/L",reference:"0.4~0.5 L/L",sourcePage:0},
+    {name:"合成项目",value:"0.46",unit:"L/L",reference:"0.4 至 0.5 L/L",sourcePage:2},
+    {name:"合成项目",value:"0.46",unit:"L/L",reference:"0.4~0.6 L/L",sourcePage:3},
+    {name:"合成项目",value:"0.47",unit:"L/L",reference:"0.40～0.50 L/L",sourcePage:4}
+  ]};
+  const emptyLegacy = {...legacy,metrics:[]};
+  sql("UPDATE pending_imports SET draft=CONVERT(X'" + Buffer.from(JSON.stringify(emptyLegacy)).toString("hex") + "' USING utf8mb4) WHERE source_id=" + Number(gptSourceId));
+  assert.deepEqual((await call("GET", "/api/import/pending?id=" + gptSourceId, owner)).data().metrics, []);
+  sql("UPDATE pending_imports SET draft=CONVERT(X'" + Buffer.from(JSON.stringify(legacy)).toString("hex") + "' USING utf8mb4) WHERE source_id=" + Number(gptSourceId));
+  const legacyRead = (await call("GET", "/api/import/pending?id=" + gptSourceId, owner)).data();
+  assert.deepEqual(legacyRead.metrics, recognizedDuplicates.metrics);
+  const writeMetric = m => ({...m,sourceId:gptSourceId});
+  const duplicateConfirmation = {day:"2017-02-28",sex:"unknown",confirmDraftIds:[gptSourceId]};
+  await call("POST", "/api/reports", owner, {...duplicateConfirmation,metrics:legacyRead.metrics.map(writeMetric)}, 409);
+  await call("GET", "/api/import/pending?id=" + gptSourceId, owner);
+  const first = legacyRead.metrics[0];
+  for (const reference of ["<0.4~0.5 L/L", "0.4~0.5 g/L", "0.4~0.6 L/L"]) {
+    await call("POST", "/api/reports", owner, {...duplicateConfirmation,metrics:[writeMetric(first),writeMetric({...first,reference})]}, 409);
+  }
+  const equivalent = {...first,value:"0.46",reference:"0.4 - 0.5 L/L",sourcePage:3};
+  await call("POST", "/api/reports", owner, {...duplicateConfirmation,metrics:[writeMetric(first),writeMetric(equivalent)]});
+  const storedReport = (await call("GET", "/api/archive", owner)).data().reports.find(row => row.day === duplicateConfirmation.day);
+  assert.equal(storedReport.metrics.length, 1);
+  assert.equal(storedReport.metrics[0].reference, "0.40～0.50 L/L");
+  assert.equal(storedReport.metrics[0].sourcePage, 2);
+  await call("GET", "/api/import/pending?id=" + gptSourceId, owner, undefined, 404);
+  for (const mode of ["oversize", "long"]) {
+    gptDuplicateFixture = mode;
+    const invalid = await fetch("https://localhost:" + tlsPort + "/api/import/draft?provider=GPT&consent=true", {
+      method:"POST", headers:{Authorization:"Bearer " + owner, "Content-Type":"application/pdf"}, body:gptPdf
+    });
+    assert.equal(invalid.status, 422, mode + " must be rejected before duplicate matching");
+  }
+  gptDuplicateFixture = false;
+  const otherPdf = Buffer.from("%PDF-1.7\n% another synthetic fixture\n%%EOF\n");
+  const secondSource = await fetch("https://localhost:" + tlsPort + "/api/report/source?name=other.pdf", {
+    method:"POST", headers:{Authorization:"Bearer " + owner, "Content-Type":"application/pdf"}, body:otherPdf
+  });
+  assert.equal(secondSource.status, 200);
+  const secondSourceId = (await secondSource.json()).sourceId;
+  await call("POST", "/api/reports", owner, {day:"2016-02-28",sex:"unknown",metrics:[
+    writeMetric(first), {...equivalent,sourceId:secondSourceId}
+  ]}, 409);
+  await call("POST", "/api/reports", owner, {day:"2016-02-28",sex:"unknown",metrics:[
+    writeMetric(first), {...first,sourceId:secondSourceId}
+  ]});
+  const crossSourceReport = (await call("GET", "/api/archive", owner)).data().reports.find(row => row.day === "2016-02-28");
+  assert.equal(crossSourceReport.metrics.length, 1);
+  assert.equal(crossSourceReport.metrics[0].sourceId, gptSourceId);
   const readStored = () => sql("SELECT HEX(sealed) FROM provider_keys");
   const stored = readStored();
   assert.ok(stored && stored.toLowerCase() !== input.envelope && !Buffer.from(stored, "hex").includes(plain));

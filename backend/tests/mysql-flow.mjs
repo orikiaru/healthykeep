@@ -520,8 +520,9 @@ try {
   await api(contextToken,"POST","trend",{...scoped,scope:"all"},400);
   await api(bob,"POST","trend",{...scoped,scope:"report",contextDay:record.day},400);
   const history = () => api(contextToken,"GET","analysis/history");
-  const previousEntries = (await history()).entries;
+  const {entries:previousEntries, total:previousTotal} = await history();
   assert.equal(previousEntries.length,2,"cache reads must not duplicate saved results");
+  assert.equal(previousTotal,previousEntries.length);
   multiExpected = [["2019-01-08",["目标计数"]],["2023-11-26",["目标计数","同源白细胞","第二页"].sort()]];
   const abandoned = new AbortController();
   const disconnected = await fetch(base + "/api/trend", {method:"POST",
@@ -553,11 +554,18 @@ try {
   assert.equal((await api(contextToken,"GET","analysis/detail?id=" + savedId)).summary,"合成分析");
   for (const stranger of [bob, (await signIn(adminCredentials)).token]) {
     await api(stranger,"GET","analysis/detail?id=" + savedId,undefined,404);
-    assert.ok(!(await api(stranger,"GET","analysis/history")).entries.some(entry => entry.id === savedId));
+    const strangerHistory = await api(stranger,"GET","analysis/history");
+    assert.ok(!strangerHistory.entries.some(entry => entry.id === savedId));
+    assert.equal(strangerHistory.total,strangerHistory.entries.length);
   }
   await api("invalid-session","GET","analysis/detail?id=" + savedId,undefined,401);
   await api("","GET","analysis/history",undefined,401);
-  assert.deepEqual((await api(contextToken,"GET","analysis/history?id=" + savedId)).entries,previousEntries);
+  const earlier = await api(contextToken,"GET","analysis/history?id=" + savedId);
+  assert.deepEqual(earlier.entries,previousEntries);
+  assert.equal(earlier.total,historyEntries.length,"the user's total includes records before and after the cursor");
+  const emptyPage = await api(contextToken,"GET","analysis/history?id=1");
+  assert.deepEqual(emptyPage.entries,[]);
+  assert.equal(emptyPage.total,historyEntries.length);
   assert.equal((await api(contextToken,"POST","trend",{...scoped,scope:"source",sourceIds:[sourceId,oldFile,secondPage]})).cached,true);
   await api(contextToken,"POST","trend",{...scoped,scope:"source",sourceIds:[oldFile,99999999]},400);
   multiExpected[1][1].push("手录指标"); multiExpected[1][1].sort();

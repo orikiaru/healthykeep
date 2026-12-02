@@ -241,7 +241,8 @@ void IndicatorCatalog::MatchReport(std::vector<OI::RpcData::ArchivedMetric>& vMe
 			{
 				const auto& stLeft = vMetrics[iLeft];
 				const auto& stRight = vMetrics[iRight];
-				return std::tie(stLeft.sName, stLeft.sValue, stLeft.sUnit, stLeft.sReference) < std::tie(stRight.sName, stRight.sValue, stRight.sUnit, stRight.sReference);
+				return std::make_tuple(stLeft.sName, ReadingOrderKey(stLeft.sValue), stLeft.sUnit, ReferenceOrderKey(stLeft.sReference)) <
+				       std::make_tuple(stRight.sName, ReadingOrderKey(stRight.sValue), stRight.sUnit, ReferenceOrderKey(stRight.sReference));
 			});
 		}
 		for (size_t iRank = 0; iRank < vPositions.size(); ++iRank)
@@ -405,6 +406,70 @@ std::string IndicatorCatalog::Flag(const OI::RpcData::ArchivedMetric* pRow)
 	return "";
 }
 
+namespace
+{
+std::string OrderNumber(std::string sNumber)
+{
+	bool bNegative = sNumber.starts_with('-');
+	if (sNumber.starts_with('+') || bNegative)
+	{
+		sNumber.erase(0, 1);
+	}
+	const auto iPoint = sNumber.find('.');
+	if (iPoint != std::string::npos)
+	{
+		while (sNumber.back() == '0')
+		{
+			sNumber.pop_back();
+		}
+		if (sNumber.back() == '.')
+		{
+			sNumber.pop_back();
+		}
+	}
+	while (sNumber.size() > 1 && sNumber[0] == '0' && sNumber[1] != '.')
+	{
+		sNumber.erase(0, 1);
+	}
+	return (bNegative && sNumber != "0" ? "-" : "") + sNumber;
+}
+}
+
+std::string IndicatorCatalog::ReadingOrderKey(const std::string& sValue)
+{
+	const auto stReading = ParseReading(sValue);
+	if (stReading.sKind == "number" || stReading.sKind == "bound")
+	{
+		auto sOperator = stReading.sOperator;
+		if (sOperator == "≤")
+		{
+			sOperator = "<=";
+		}
+		if (sOperator == "≥")
+		{
+			sOperator = ">=";
+		}
+		return stReading.sKind + ":" + sOperator + ":" + OrderNumber(stReading.sNumber);
+	}
+	if (stReading.sKind == "pair")
+	{
+		return "pair:" + OrderNumber(stReading.sSystolic) + "/" + OrderNumber(stReading.sDiastolic);
+	}
+	return stReading.sKind + ":" + ReportText::Trim(sValue);
+}
+
+std::string IndicatorCatalog::ReferenceOrderKey(const std::string& sValue)
+{
+	static const std::string sNumber = "([+-]?[0-9]{1,12}(?:\\.[0-9]{1,8})?)";
+	static const std::regex stRange("^\\s*" + sNumber + "\\s*(?:~|～|-|–|—|至)\\s*" + sNumber + "(.*)$");
+	std::smatch stMatch;
+	if (std::regex_match(sValue, stMatch, stRange))
+	{
+		return "range:" + OrderNumber(stMatch[1].str()) + ":" + OrderNumber(stMatch[2].str()) + ":" + ReportText::Trim(stMatch[3].str());
+	}
+	return "text:" + sValue;
+}
+
 int IndicatorCatalog::CompareNumbers(const std::string& sLeft, const std::string& sRight)
 {
 	auto sDifference = Difference(sRight, sLeft);
@@ -413,6 +478,47 @@ int IndicatorCatalog::CompareNumbers(const std::string& sLeft, const std::string
 		return -1;
 	}
 	return sDifference.find_first_of("123456789") != std::string::npos ? 1 : 0;
+}
+
+bool IndicatorCatalog::SameReference(const std::string& sLeft, const std::string& sRight)
+{
+	return ReferenceOrderKey(sLeft) == ReferenceOrderKey(sRight);
+}
+
+void IndicatorCatalog::DeduplicateDraft(std::vector<OI::RpcData::ReportMetric>& vMetrics)
+{
+	RequestError::Check(vMetrics.size() <= 250, 400, "每份报告可录入 1 至 250 项指标");
+	for (const auto& stMetric : vMetrics)
+	{
+		ParseMetric(stMetric);
+	}
+	std::vector<OI::RpcData::ReportMetric> vUnique;
+	std::map<std::tuple<std::string, std::string, std::string, std::string>, size_t> mPositions;
+	for (auto& stMetric : vMetrics)
+	{
+		const auto stKey = std::make_tuple(stMetric.sName, ReadingOrderKey(stMetric.sValue), stMetric.sUnit, ReferenceOrderKey(stMetric.sReference));
+		const auto [it, bNew] = mPositions.emplace(stKey, vUnique.size());
+		if (bNew)
+		{
+			vUnique.push_back(std::move(stMetric));
+		}
+		else if (!vUnique[it->second].iSourcePage && stMetric.iSourcePage)
+		{
+			vUnique[it->second].iSourcePage = stMetric.iSourcePage;
+		}
+	}
+	vMetrics = std::move(vUnique);
+}
+
+bool IndicatorCatalog::SameValue(const std::string& sLeft, const std::string& sRight)
+{
+	OI::RpcData::ArchivedMetric stLeft;
+	OI::RpcData::ArchivedMetric stRight;
+	stLeft.sValue = sLeft;
+	stRight.sValue = sRight;
+	stLeft.stParsed = ParseReading(sLeft);
+	stRight.stParsed = ParseReading(sRight);
+	return SameReading(stLeft, stRight);
 }
 
 bool IndicatorCatalog::SameReading(const OI::RpcData::ArchivedMetric& stLeft, const OI::RpcData::ArchivedMetric& stRight)

@@ -33,6 +33,9 @@ class IndicatorCatalog
 	static std::string Key(const std::string& sValue);
 	static OI::RpcData::ArchivedMetric ParseMetric(const OI::RpcData::ReportMetric& stMetric, bool bAllowEmptyValue = false);
 	static bool SameReading(const OI::RpcData::ArchivedMetric& stLeft, const OI::RpcData::ArchivedMetric& stRight);
+	static bool SameValue(const std::string& sLeft, const std::string& sRight);
+	static bool SameReference(const std::string& sLeft, const std::string& sRight);
+	static void DeduplicateDraft(std::vector<OI::RpcData::ReportMetric>& vMetrics);
 	std::vector<OI::RpcData::ArchivedMetric> Parse(const std::vector<OI::RpcData::ReportMetric>& vMetrics) const;
 	std::vector<OI::RpcData::MetricComparison> Compare(const OI::RpcData::ArchivedReport& stRecent, const OI::RpcData::ArchivedReport* pPrior) const;
 	static Json::Value ComparisonJson(const std::vector<OI::RpcData::MetricComparison>& vRows);
@@ -45,6 +48,8 @@ class IndicatorCatalog
 	void FillStandards(const std::string& sSex, OI::RpcData::StandardCatalogResult& stResult) const;
 	OI::RpcData::MetricStandard PrepareWrite(const OI::RpcData::StandardWrite& stWrite) const;
 	static OI::RpcData::ParsedReading ParseReading(const std::string& sValue);
+	static std::string ReadingOrderKey(const std::string& sValue);
+	static std::string ReferenceOrderKey(const std::string& sValue);
 	static int Precision(const std::string& sValue);
 	static std::string Difference(const std::string& sOld, const std::string& sNew);
 	static int CompareNumbers(const std::string& sLeft, const std::string& sRight);

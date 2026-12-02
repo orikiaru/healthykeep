@@ -41,9 +41,9 @@ class ModelService
 		std::string sSex;
 		std::map<std::string, OI::RpcData::ReportMetric> mRows;
 	};
-	static DraftPass ValidateDraft(std::string sText, const DraftPass* pBaseline, const std::vector<std::string>& vConflicts);
+	static DraftPass ValidateDraft(std::string sText, const DraftPass* pBaseline, const std::vector<std::string>& vConflicts, bool bPdf);
 	static Json::Value DecodeModelObject(std::string sText);
-	static OI::RpcData::ImportResult Reconcile(const std::vector<DraftPass>& vPasses, std::vector<std::string>& vConflicts);
+	static OI::RpcData::ImportResult Reconcile(const std::vector<DraftPass>& vPasses, std::vector<std::string>& vConflicts, bool bPdf);
 	static OI::Coro::TaskResult<std::string> RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType = {}, const std::vector<std::string>& vConflicts = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pPlatformFileId = nullptr);
 	static OI::Coro::TaskResult<OI::RpcData::ImportResult> Import(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sSource, const std::string& sMimeType, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pPlatformFileId = nullptr);
 	static OI::Coro::TaskResult<OI::RpcData::SummaryResult> Summary(uint64_t iMemberId, const std::string& sProvider, const ModelRoute& stRoute);

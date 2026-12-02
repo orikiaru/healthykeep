@@ -52,6 +52,7 @@ const access = ref(""),
   uploadFile = ref(null),
   fileKind = ref("report");
 const historyRevision = ref(0), pendingDraftIds = ref([]);
+const historyCount = ref(null), pendingCount = ref(null);
 const memoryOptions = { account: "只记账号", both: "记住账号和密码", none: "不保存" };
 const reportSources = ref([]), viewingSource = ref(null), removeTarget = ref(null);
 const removalDialog = ref(null), sourcePicker = ref(null);
@@ -143,10 +144,16 @@ onMounted(async () => {
   access.value = token;
   await restoreSession();
 });
+watch(view, (current, previous) => {
+  if ((current === "workspace" && ["analysis-history", "pending-imports"].includes(previous)) ||
+      ["analysis-history", "pending-imports"].includes(current)) {
+    nextTick(() => window.scrollTo(0, 0));
+  }
+});
 let navigatingBack = false;
 let returningHome = false;
 const childView = () =>
-  ["editor", "import", "admin", "password", "keys", "standards"].includes(view.value) ||
+  ["editor", "import", "admin", "password", "keys", "standards", "analysis-history", "pending-imports"].includes(view.value) ||
   (view.value === "login" && authMode.value === "register");
 watch(
   childView,
@@ -319,6 +326,7 @@ function clearSession() {
   cancel();
   clearEditor();
   access.value = "";
+  historyCount.value = pendingCount.value = null;
   isAdmin.value = false;
   accounts.value = [];
   member.value = "";
@@ -512,16 +520,20 @@ async function returnToWorkspace() {
     if (access.value) status.value = "档案刷新失败：" + e.message;
   }
 }
-async function saveStandard(body) {
+async function saveStandard(body, {deferRefresh = false, flush = false} = {}) {
   if (!isAdmin.value) throw Error("仅管理员可以修改指标标准库。");
   const token = access.value;
-  const result = await api("/api/admin/standards", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (access.value !== token) return result;
-  archiveNeedsRefresh = true;
+  let result = {};
+  if (!flush) {
+    result = await api("/api/admin/standards", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (access.value !== token) throw Error("登录状态已改变。");
+    archiveNeedsRefresh = true;
+  }
+  if (deferRefresh || !archiveNeedsRefresh) return result;
   try {
     await refreshStandardArchive();
   } catch (e) {
@@ -1194,8 +1206,10 @@ function printReport() {
           </button>
         </div>
       </nav>
-      <PendingImports :api="api" @resume="resumeDraft" />
-      <AnalysisHistory :api="api" :revision="historyRevision" />
+      <nav class="archive-links" aria-label="档案记录">
+        <button type="button" class="quiet" @click="view = 'analysis-history'">查看历史记录<span v-if="historyCount">（{{ historyCount }}）</span></button>
+        <button type="button" class="quiet" @click="view = 'pending-imports'">核对未确认表单<span v-if="pendingCount">（{{ pendingCount }}）</span></button>
+      </nav>
       <article>
         <div class="mast">
           <small>HEALTH EXAMINATION REPORT</small>
@@ -1286,6 +1300,10 @@ function printReport() {
         ></template>
       </article>
     </div>
+    <PendingImports v-if="view === 'workspace' || view === 'pending-imports'" v-show="view === 'pending-imports'" :active="view === 'pending-imports'" :api="api"
+      @count="pendingCount = $event" @back="returnToWorkspace" @resume="resumeDraft" />
+    <AnalysisHistory v-if="view === 'workspace' || view === 'analysis-history'" v-show="view === 'analysis-history'" :active="view === 'analysis-history'"
+      :api="api" :revision="historyRevision" @count="historyCount = $event" @back="returnToWorkspace" />
     <form v-if="view === 'editor'" id="editor" :inert="busy" @submit.prevent="save">
       <button
         type="button"
