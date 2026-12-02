@@ -36,9 +36,9 @@ const sections = computed(() => groupComparisons(props.detail?.rows))
       </view>
     </view>
     <view v-if="reportOriginals.length" class="report-files">
-      <button class="trend-link" @click="expanded = !expanded">{{ expanded ? '▾' : '▸' }} 本次报告的导入原件（{{ reportOriginals.length }} 份）</button>
+      <button class="source-action source-toggle" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '▾' : '▸' }} 本次报告的导入原件（{{ reportOriginals.length }} 份）</button>
       <template v-if="expanded">
-        <button v-for="file in reportOriginals" :key="file.id" class="trend-link" @click="$emit('preview', file)">{{ file.name }} · 查看原件</button>
+        <button v-for="file in reportOriginals" :key="file.id" class="source-action" @click="$emit('preview', file)">{{ file.name }} · 查看原件</button>
       </template>
     </view>
     <view v-if="!selectedReport">还没有体检记录。</view>
@@ -95,6 +95,9 @@ const sections = computed(() => groupComparisons(props.detail?.rows))
 .report-title { font-size: clamp(26px, 4vw, 36px); font-weight: 700; margin: 7px 0 14px; }
 .report-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 0; font-size: 14px; color: #476057; }
 .report-meta text + text { margin-left: 9px; padding-left: 9px; border-left: 1px solid #acbcb6; }
+.source-action { display: flex; align-items: center; width: 100%; box-sizing: border-box; min-height: 48px; margin: 8px 0 0; padding: 10px 14px; border: 1px solid #cbdcd6; border-radius: 6px; background: #fff; color: #21685d; font-size: 16px; line-height: 1.5; text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.source-action::after { border: 0; }
+.source-toggle { margin-top: 0; background: #eff5f2; font-weight: 600; }
 .report-section { margin-top: 23px; }
 .section-title { margin-bottom: 8px; font-size: 18px; font-weight: 700; }
 .table-scroll { width: 100%; }

@@ -88,7 +88,13 @@ export async function request(path, body, method = body === undefined ? 'GET' : 
       /timeout/i.test(error.errMsg || '') ? '档案服务连接超时，请检查网络后重试。' : '无法连接档案服务，请检查网络和本包的接口地址后重试。'
     ))
   }))
-  if (response.statusCode >= 200 && response.statusCode < 300) return response.data || {}
+  if (response.statusCode >= 200 && response.statusCode < 300) {
+    if (options.responseType !== 'arraybuffer' && typeof response.data === 'string' && response.data.length) {
+      try { return JSON.parse(response.data) }
+      catch { throw Error('档案服务返回的数据格式异常，请重试。') }
+    }
+    return response.data || {}
+  }
   return rejectResponse(path, sentToken, response)
 }
 

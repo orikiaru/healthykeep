@@ -104,12 +104,12 @@ onShow(() => { visible = true; startPolling() })
 onHide(() => { visible = false; clearInterval(poll) })
 onUnload(() => { live = false; clearInterval(poll) })
 
-async function choose() {
+async function choose(kind = 'mixed') {
   if (choosing.value || started.value || !remainingSlots.value) return
   choosing.value = true
   status.value = ''
   try {
-    const files = await chooseReportFiles('mixed', remainingSlots.value)
+    const files = await chooseReportFiles(kind, remainingSlots.value)
     if (!live || !files.length) return
     rows.value.push(...files.map(file => queueRow(markRaw(file), ++nextKey)))
     agreed.value = false
@@ -236,7 +236,13 @@ function size(bytes) { return (bytes / 1024).toFixed(1) + ' KB' }
         </template>
         <template v-else>
           <view class="actions">
-            <button class="client-primary" :disabled="choosing || started || !remainingSlots" @click="choose">选择照片或 PDF</button>
+            <!-- #ifdef MP-WEIXIN -->
+            <button class="client-primary" :disabled="choosing || started || !remainingSlots" @click="choose('pdf')">从聊天选择 PDF</button>
+            <button class="client-quiet" :disabled="choosing || started || !remainingSlots" @click="choose()">照片或聊天文件</button>
+            <!-- #endif -->
+            <!-- #ifndef MP-WEIXIN -->
+            <button class="client-primary" :disabled="choosing || started || !remainingSlots" @click="choose()">选择照片或 PDF</button>
+            <!-- #endif -->
             <button class="client-quiet" @click="showPending">待确认表单{{ listLoaded ? '（' + pending.length + '）' : '' }}</button>
           </view>
           <view class="note">已选 {{ rows.length }} / {{ maxReportFiles }} 份。可多选或分次追加照片和 PDF，每份最多 8 MB，逐份识别、核对。</view>

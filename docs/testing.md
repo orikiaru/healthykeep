@@ -64,7 +64,7 @@ node --test frontend/web/tests/trend-references.test.mjs frontend/web/tests/keyw
 
 Windows PowerShell 使用 `$env:NODE_PATH` 指定 Playwright 的 `node_modules` 目录。使用系统 Edge 时设置 `$env:HK_BROWSER_CHANNEL = 'msedge'`，然后执行上述 Node 测试命令。用例启动本机预览，拦截业务和模型请求。所有报告、账号、密钥及模型回包都使用虚构样本。
 
-- 共享入口从首页按钮进入登录和档案，检查指标曲线、同意后才发送趋势请求、按编号查看完整历史正文、编辑版本，以及转到桌面工具时复用登录。[共享主流程用例](../frontend/web/tests/mobile-client.browser.mjs)
+- 共享入口从首页按钮进入登录和档案，检查指标曲线、从趋势页返回时保留报告位置、同意后才发送趋势请求、按编号查看完整历史正文、编辑版本，以及转到桌面工具时复用登录。[共享主流程用例](../frontend/web/tests/mobile-client.browser.mjs)
 - 使用真实文件选择框与合成文件，服务并发上限设为 2，检查在途峰值、逐份原件字节、PDF 副本的两页文字和字号，以及核对后才写入报告。此前一份 1,199,584 字节的双页样本压至 63,052 字节，各报告的压缩率取决于字体、图片和扫描方式。[共享批量录入用例](../frontend/web/tests/mobile-import.browser.mjs)
 - 普通成员按报告性别查看标准，管理员调用 AI 获得预览，采用建议并最终确认才写入。批量用例核对只保存已勾选建议。单独验收某次 H5 编译时，可设置 `HK_STANDARDS_H5_DIR` 为独立的 H5 输出目录。[共享标准库用例](../frontend/web/tests/mobile-standards.browser.mjs)
 - 桌面增强入口为 `/desktop.html`。覆盖两种角色的账号菜单与返回、来源和档案记录、批量导入限流、标准拟合的单位和同名冲突、部分成功重试。共享的参考线和关键词纯函数分别有独立用例。[桌面账号与档案](../frontend/web/tests/account-menu.browser.mjs) · [桌面批量录入](../frontend/web/tests/batch-import.browser.mjs) · [桌面批量标准](../frontend/web/tests/batch-standards.browser.mjs) · [参考线](../frontend/web/tests/trend-references.test.mjs) · [关键词](../frontend/web/tests/keyword-proposals.test.mjs)
@@ -79,7 +79,7 @@ npm --prefix frontend/client run build:app
 
 微信开发者工具导入 `frontend/wechat` 工程，`miniprogramRoot` 指向 `miniapp/generated/`。该目录由共享源码编译生成。用腾讯 WCC 和 WCSC 编译产物中的 WXML 与 WXSS，核对页面和组件路径可解析。入口测试同时核对页面路由、模拟器回环地址限制和合成密钥信封。本轮已完成微信 WCC/WCSC 编译。设备请求域名通过 `VITE_API_BASE_URL` 配置为有效 HTTPS 地址，并在微信后台登记合法域名。
 
-App 编译产物在 `frontend/client/dist/build/app`。Android、iOS 签名安装和微信真机交互仍待验证。使用虚构文件在设备上核对微信聊天文件选择、系统文档选择器、相机/相册、来源 PDF/图片预览、凭据保存及网络权限。App 当前只记账号，会话令牌只存进程内存。
+App 编译产物在 `frontend/client/dist/build/app`。Android、iOS 签名安装和微信真机交互仍待验证。使用虚构文件在设备上核对微信「从聊天选择 PDF」和「照片或聊天文件」入口、系统文档选择器、相机/相册、来源 PDF/图片预览、凭据保存及网络权限。App 当前只记账号，会话令牌只存进程内存。
 
 ### 登录布局、服务地址与离线
 
@@ -129,7 +129,7 @@ node frontend/web/tests/deployment-smoke.mjs "${HEALTHYKEEP_URL:?请设置本次
 | 改动 | 操作和观察 |
 | --- | --- |
 | 文档压缩、OCR、识别页 | 用完全虚构的照片、文字 PDF 和扫描 PDF 核对预览文字、PDF 页数及文字层。分别选择单份和多份 PDF，确认保存的原件与输入逐字节一致。检查送给模型的 PDF 仍可阅读，图片压缩以约 100 KB 为目标。文字模式核对 OCR 或粘贴的文字并同意后发送。单独上传高清影像时比对原始字节。取消后迟到结果不能回填表单。 |
-| 来源预览与删除 | 给两项指标绑定同一来源，给第三项绑定另一来源。展开缩略图对照原件，依次验证单项移除、按来源批量移除和取消。保存后重新打开报告核对保留项。用旧的无缩略图 PDF 来源打开待核对表单，检查首屏生成 JPEG 预览。多页报告点击指标时应打开其来源页。浏览器后退应关闭原件，保留批量列表或核对编辑器。 |
+| 来源预览与删除 | 给两项指标绑定同一来源，给第三项绑定另一来源。在移动端点击导入原件整行展开，再点击文件行查看原件；展开缩略图对照原件，依次验证单项移除、按来源批量移除和取消。保存后重新打开报告核对保留项。用旧的无缩略图 PDF 来源打开待核对表单，检查首屏生成 JPEG 预览。多页报告点击指标时应打开其来源页。浏览器后退应关闭原件，保留批量列表或核对编辑器。 |
 | 真实模型线路 | 在已配置且获授权的线路上逐条用合成报告验证文档支持、独立识别与趋势建议。记录模型、输入类型、状态和实际调用次数。 |
 | 报告原件查看 | Edge 回归验证按指标关联查看本次和上次原件、两页 PDF 翻页以及按原名下载的字节与原件一致。 |
 | 照片和 PDF 的后台草稿 | 让模拟提供商暂缓返回，退出批次后放行已提交的任务。重新登录，逐份核对新生成的照片和 PDF 草稿。仅在本机队列等待的文件需重新选择。检查跨成员拒绝、确认前档案无新指标、确认或丢弃只影响所选来源，以及旧报告仍可读取。 |

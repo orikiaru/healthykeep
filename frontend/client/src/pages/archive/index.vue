@@ -32,6 +32,7 @@ const summaryActions = createAnalysisHistory(summaryState, {
 })
 const historyCount = ref(null), pendingCount = ref(null)
 let refreshOnReturn = false
+let refreshCountsOnReturn = false
 let viewGeneration = 0
 let detailGeneration = 0
 let countsGeneration = 0
@@ -47,6 +48,7 @@ async function loadDetail() {
   if (!selectedReport.value) return
   try {
     const result = await request('/api/report?id=' + encodeURIComponent(selectedReport.value.id))
+    if (!Array.isArray(result?.rows)) throw Error('未能读取报告指标，请重试。')
     if (generation === detailGeneration) detail.value = result
   } catch (error) {
     if (generation === detailGeneration) detailError.value = error.message
@@ -88,15 +90,31 @@ function openPage(url) {
   uni.navigateTo({ url, success: () => { refreshOnReturn = true } })
 }
 function openTrend(item) {
+  // #ifdef MP-WEIXIN
+  const selection = { row: item, day: detail.value.day, reports: archive.value.reports, providers: archive.value.providers }
+  uni.navigateTo({
+    url: '/pages/trend/index',
+    success: ({ eventChannel }) => {
+      refreshCountsOnReturn = true
+      eventChannel.emit('trendSelection', selection)
+    },
+  })
+  return
+  // #endif
+  // #ifndef MP-WEIXIN
   const index = detail.value?.rows.indexOf(item)
   if (index == null || index < 0) return
   const code = item.current?.code || item.previous?.code || ''
   openPage('/pages/trend/index?id=' + encodeURIComponent(selectedReport.value.id) + '&index=' + index + '&code=' + encodeURIComponent(code))
+  // #endif
 }
 onShow(() => {
   if (refreshOnReturn) {
     refreshOnReturn = false
     reload(selectedReport.value?.day)
+  } else if (refreshCountsOnReturn) {
+    refreshCountsOnReturn = false
+    refreshCounts(viewGeneration)
   }
 })
 
