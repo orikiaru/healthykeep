@@ -1,0 +1,70 @@
+{
+  "day": "2025-05-17",
+  "sex": "female",
+  "metrics": [
+    {
+      "name": "身高",
+      "unit": "cm",
+      "reference": "",
+      "value": "168",
+      "sourcePage": 1
+    },
+    {
+      "name": "体重",
+      "unit": "kg",
+      "reference": "",
+      "value": "61.8",
+      "sourcePage": 1
+    },
+    {
+      "name": "白细胞计数",
+      "unit": "10^9/L",
+      "reference": "3.5–9.5",
+      "value": "6.1",
+      "sourcePage": 2
+    },
+    {
+      "name": "血红蛋白",
+      "unit": "g/L",
+      "reference": "115–150",
+      "value": "135",
+      "sourcePage": 2
+    },
+    {
+      "name": "血小板计数",
+      "unit": "10^9/L",
+      "reference": "125–350",
+      "value": "240",
+      "sourcePage": 2
+    },
+    {
+      "name": "空腹血葡萄糖",
+      "unit": "mmol/L",
+      "reference": "3.9–6.1",
+      "value": "5.2",
+      "sourcePage": 3
+    },
+    {
+      "name": "总胆固醇",
+      "unit": "mmol/L",
+      "reference": "0–5.2",
+      "value": "5.0",
+      "sourcePage": 3
+    },
+    {
+      "name": "甘油三酯",
+      "unit": "mmol/L",
+      "reference": "0.45–1.70",
+      "value": "1.35",
+      "sourcePage": 3
+    },
+    {
+      "name": "丙氨酸氨基转移酶",
+      "unit": "U/L",
+      "reference": "0–40",
+      "value": "22",
+      "sourcePage": 3
+    }
+  ],
+  "filename": "2025-05-17 年度体检示例.pdf"
+}
