@@ -65,12 +65,18 @@ test('默认入口使用共享页面，指标分析须同意，历史详情按�
       const path = url.pathname
       const key = req.method() + ' ' + path
       requests.push({ key, id:url.searchParams.get('id'), token: req.headers().authorization, body: req.postData() })
+      if (key === 'DELETE /api/analysis/history') {
+        assert.equal(url.searchParams.get('id'), '71')
+        assert.equal(history.length, 1)
+        history.pop()
+        return route.fulfill({ json:{ deleted:true } })
+      }
       const fixtures = {
         'POST /api/auth/token': { token: 'synthetic-local-session' },
         'GET /api/archive': { member: '演示账号', admin: false, providers: ['GPT'], documentProviders: ['GPT'], reports },
         'GET /api/report': { day: reports[0].day, previousDay: reports[1].day, rows: [row] },
         'GET /api/import/pending': { sources: [] },
-        'GET /api/analysis/history': { entries: history, total: 1, hasMore: false },
+        'GET /api/analysis/history': { entries: history, total: history.length, hasMore: false },
         'GET /api/analysis/detail': { summary: {71:'模拟记录的完整正文',72:'旧趋势内容',73:'旧摘要内容'}[url.searchParams.get('id')] },
         'POST /api/trend/history': { cached:true, historyId:72 },
         'POST /api/summary/history': { cached:true, historyId:73 },
@@ -124,6 +130,18 @@ test('默认入口使用共享页面，指标分析须同意，历史详情按�
     assert.equal(requests.filter(r => r.key === 'GET /api/analysis/detail' && r.id === '71').length, 0)
     await page.locator('.history-item').filter({ hasText: '模拟分析标题' }).click()
     await page.getByText('模拟记录的完整正文', { exact: true }).waitFor()
+    await click('删除这条记录')
+    const modal = page.locator('uni-modal')
+    await modal.getByText(/确定删除「模拟分析标题」/).waitFor()
+    await modal.getByText('取消', {exact:true}).click()
+    await page.getByText('模拟记录的完整正文', {exact:true}).waitFor()
+    assert.equal(requests.filter(record => record.key === 'DELETE /api/analysis/history').length, 0)
+    await click('删除这条记录')
+    await modal.getByText('删除', {exact:true}).click()
+    await page.getByText('暂无分析记录。', {exact:true}).waitFor()
+    await click('← 返回档案')
+    await page.getByText('查看历史记录', {exact:true}).last().waitFor()
+    assert.deepEqual(requests.filter(record => record.key === 'DELETE /api/analysis/history').map(record => record.id), ['71'])
     await page.goto(origin + '/mobile/#/pages/archive/index')
     await click('编辑报告')
     await page.locator('.metric-block .field').filter({ hasText: '原始结果' }).locator('input').first().fill('6')

@@ -729,6 +729,8 @@ async function save() {
   busy.value = true;
   const token = access.value;
   const staged = new Set();
+  const uploadController = new AbortController();
+  pending = uploadController;
   const savedDay = day.value;
   const isEdit = Boolean(editing.value);
   let savedMessage = "";
@@ -738,20 +740,11 @@ async function save() {
       if (id >= 0) continue;
       const item = sourceById.value.get(id);
       status.value = "正在保存来源文件：" + item.name;
-      const result = await api("/api/report/source?name=" + encodeURIComponent(item.name), {
-        method: "POST", headers: { "Content-Type": item.mimeType }, body: item.file,
+      const source = await storeReportSource(api, item.file, uploadController.signal, () => {
+        if (access.value !== token) throw Error("登录状态已改变。");
       });
-      if (access.value !== token) throw Error("登录状态已改变。");
-      const sourceId = Number(result.sourceId);
-      if (!Number.isSafeInteger(sourceId) || sourceId <= 0) throw Error("来源保存失败，请重试。");
-      staged.add(sourceId);
-      ids.set(id, sourceId);
-      if (!result.hasThumbnail) {
-        const thumbnail = await previews.thumbnail(item);
-        await api("/api/report/source/thumbnail?id=" + sourceId, {
-          method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: thumbnail.blob,
-        });
-      }
+      staged.add(source.id);
+      ids.set(id, source.id);
     }
     if (access.value !== token) throw Error("登录状态已改变。");
     status.value = "正在保存报告…";
@@ -831,6 +824,7 @@ async function save() {
       if (access.value === token) status.value = e.message + (cleanup.some(r => r.status === "rejected") ? " 部分暂存来源清理未确认。" : "");
     }
   } finally {
+    if (pending === uploadController) pending = null;
     busy.value = false;
   }
 }

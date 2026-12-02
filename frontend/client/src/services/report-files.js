@@ -1,3 +1,4 @@
+import { uploadReportSource } from './source-upload.js'
 import { request } from './session.js'
 import { acceptsReport, maxReportBytes, maxReportFiles } from './report-files-types.js'
 export { maxReportFiles } from './report-files-types.js'
@@ -29,24 +30,15 @@ export function prepareReportFile(file, { imaging = false } = {}) {
   return files.prepare(file, imaging)
 }
 
-export async function uploadOriginal(file) {
-  const path = '/api/report/source?name=' + encodeURIComponent(file.name)
-  const saved = await request(path, await files.bytes(file), 'POST', { headers: { 'Content-Type': file.type } })
-  const id = Number(saved.sourceId)
-  if (!Number.isSafeInteger(id) || id <= 0) throw Error('来源保存失败，请重试。')
-  const source = { id, name: file.name, mimeType: file.type, hasThumbnail: Boolean(saved.hasThumbnail) }
-  if (!source.hasThumbnail) {
-    try {
-      const thumb = await files.thumbnail(file)
-      if (thumb) {
-        await request('/api/report/source/thumbnail?id=' + id, thumb, 'PUT', { headers: { 'Content-Type': 'image/jpeg' } })
-        source.hasThumbnail = true
-      }
-    } catch (error) {
-      if (error.status === 401 || error.status === 403) throw error
-    }
-  }
-  return source
+export async function uploadOriginal(file, alive = () => true) {
+  return uploadReportSource({
+    name: file.name, type: file.type, original: await files.bytes(file),
+    checkActive() { if (!alive()) throw Error('已取消来源上传。') },
+    send(path, method, body, contentType) {
+      return request(path, body, method, { headers: contentType ? { 'Content-Type': contentType } : {} })
+    },
+    thumbnail: () => files.thumbnail(file),
+  })
 }
 
 export async function recognizeFile({ source, prepared, provider, onProgress }) {

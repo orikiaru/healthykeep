@@ -96,6 +96,9 @@ rpcdata SourceUploadResult json {
 rpcdata SourceThumbnailResult json {
     0 [json saved] bool bSaved;
 }
+rpcdata SourcePageResult json {
+    0 [json saved] bool bSaved;
+}
 rpcdata SourceDeleteResult json {
     0 [json deleted] bool bDeleted;
 }
@@ -192,6 +195,9 @@ rpcdata SaveReportResult json {
     3 [json updated] uint32_t iUpdated;
 }
 rpcdata DeleteReportResult json {
+    0 [json deleted] bool bDeleted;
+}
+rpcdata DeleteAnalysisResult json {
     0 [json deleted] bool bDeleted;
 }
 rpcdata MetricTrendRequest json {

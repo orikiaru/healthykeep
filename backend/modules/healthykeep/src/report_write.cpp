@@ -177,7 +177,7 @@ class ReportIntake
 		stFields.vParameters.emplace_back(stReport.sDay);
 		if (stRow.iSourceId)
 		{
-			sSql += " AND EXISTS (SELECT 1 FROM report_sources s WHERE s.id=? AND s.member=r.member AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP()))";
+			sSql += " AND EXISTS (SELECT 1 FROM report_sources s WHERE s.id=? AND s.member=r.member AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP()) AND NOT EXISTS (SELECT 1 FROM source_page_uploads u WHERE u.source_id=s.id))";
 			stFields.vParameters.emplace_back(stRow.iSourceId);
 		}
 		stBatch.AddExpectAffected(1, std::move(sSql), std::move(stFields.vParameters));

@@ -1,6 +1,7 @@
 #pragma once
 #include "app.h"
 #include "oi_rpcdata_analysislist.h"
+#include "oi_rpcdata_deleteanalysisresult.h"
 #include "oi_rpcdata_pendingimportlist.h"
 #include "oi_rpcdata_pendingimportdiscard.h"
 #include "oi_rpcdata_sourcedeleteresult.h"
@@ -37,6 +38,7 @@ class ArchiveMgr
 	OI::Coro::Task SaveSummary(uint64_t iMemberId, const std::string& sInputFingerprint, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary, OI::RpcData::SummaryResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> ListAnalyses(uint64_t iMemberId, uint64_t iBefore, OI::RpcData::AnalysisList& stResult);
 	OI::Coro::TaskResult<ServiceStatus> ReadAnalysis(uint64_t iMemberId, uint64_t iId, OI::RpcData::SummaryResult& stResult);
+	OI::Coro::TaskResult<ServiceStatus> DeleteAnalysis(uint64_t iMemberId, uint64_t iHistoryId, OI::RpcData::DeleteAnalysisResult& stResult);
 
 	OI::Coro::TaskResult<OI::Db::Result> Query(std::string sSql, std::vector<OI::Db::Parameter> vParameters);
 	template <typename RowType, typename... FieldTypes>

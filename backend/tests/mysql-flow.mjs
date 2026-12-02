@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import https from 'node:https';
 import {readFileSync} from 'node:fs';
-import {randomBytes} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {createHash, randomBytes} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 
 const gatewayKey = readFileSync(0, 'utf8');
@@ -214,6 +215,11 @@ async function verifyIntake(token) {
   assert.equal(afterEdit.metrics[0].value,candidates[winner]);
   assert.equal(afterEdit.revision,beforeEdit.revision+1);
 }
+function testSql(statement) {
+  return execFileSync('mysql', ['--defaults-file=' + process.env.TEST_MYSQL_DEFAULTS,
+    '--socket=' + process.env.TEST_MYSQL_SOCKET, '--protocol=socket', '--batch', '--skip-column-names',
+    process.env.HEALTHYKEEP_MYSQL_DATABASE], {input:statement, encoding:'utf8'}).trim();
+}
 async function verifyReportSources(owner, other, manager) {
   const fileApi = (token, method, path, body, mime) => fetch(base + '/api/report/source' + path, {
     method, headers: {...(token && {Authorization: 'Bearer ' + token}), ...(mime && {'Content-Type': mime})}, body,
@@ -229,6 +235,7 @@ async function verifyReportSources(owner, other, manager) {
   const original = '?id=' + file.sourceId;
   const thumbnail = '/thumbnail' + original;
   assert.equal(file.hasThumbnail, false);
+  assert.equal(testSql('SELECT COUNT(*) FROM source_pages WHERE source_id=' + Number(file.sourceId)), '0', 'image uploads must not create PDF pages');
   assert.equal((await fileApi('', 'GET', original)).status, 401);
   assert.equal((await fileApi(other, 'GET', original)).status, 404);
   assert.equal((await fileApi(owner, 'GET', thumbnail)).status, 404);
@@ -246,6 +253,10 @@ async function verifyReportSources(owner, other, manager) {
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
   }
   await verifyFile(original, 'image/png', png);
+  await verifyFile(original + '&page=1', 'image/png', png);
+  assert.equal((await fileApi(owner, 'GET', original + '&page=2')).status, 404);
+  assert.equal((await fileApi(other, 'GET', original + '&page=1')).status, 404);
+  assert.equal(testSql('SELECT COUNT(*) FROM source_pages WHERE source_id=' + Number(file.sourceId)), '0');
   await verifyFile(thumbnail, 'image/jpeg', jpeg);
   for (const stranger of [other, manager]) {
     assert.equal((await fileApi(stranger, 'GET', original)).status, 404);
@@ -277,14 +288,72 @@ async function verifyReportSources(owner, other, manager) {
   for (const stranger of [manager, other]) assert.equal((await fileApi(stranger,'GET',pagePath)).status,404);
   assert.equal((await fileApi('', 'GET', pagePath)).status,401);
   assert.equal((await fileApi(owner,'GET',pagePath.replace('page=1','page=2'))).status,422);
-  const book = await upload('两页.pdf','application/pdf',samplePdf(0,true));
-  const secondPage = await fileApi(owner,'GET','?id=' + book.sourceId + '&page=2');
+  const brokenName = 'broken-pdf-' + testId + '.pdf';
+  const invalidPdf = Buffer.from('%PDF-1.7\n% synthetic truncated document\n');
+  const malformed = await fileApi(owner, 'POST', '?name=' + encodeURIComponent(brokenName), invalidPdf, 'application/pdf');
+  assert.equal(malformed.status, 422, 'invalid PDF must fail staging');
+  assert.equal(testSql("SELECT COUNT(*) FROM report_sources WHERE file_name='" + brokenName + "'"), '0', 'failed staging must not leave a source');
+  const brokenHash = createHash('sha256').update(invalidPdf).digest('hex');
+  assert.equal(testSql("SELECT COUNT(*) FROM source_files WHERE sha256='" + brokenHash + "'"), '0', 'failed staging must not leave a source file');
+  const bookPdf = samplePdf(0,true);
+  // New clients submit the original and individual pages before the source is published.
+  const stagedResponse = await fileApi(owner, 'POST', '?name=staged-pages.pdf&pages=2', bookPdf, 'application/pdf');
+  assert.equal(stagedResponse.status, 200);
+  const staged = await stagedResponse.json();
+  const stagedId = Number(staged.sourceId);
+  assert.ok(Number.isSafeInteger(stagedId) && stagedId > 0);
+  const stagedPath = '?id=' + stagedId;
+  const pageOne = samplePdf(10), pageTwo = samplePdf(20);
+  assert.ok([404,409].includes((await fileApi(owner,'GET',stagedPath)).status), 'incomplete original must not be visible');
+  assert.ok([404,409].includes((await fileApi(owner,'GET',stagedPath + '&page=1')).status), 'incomplete pages must not be visible');
+  await api(owner, 'POST', 'reports', {day:'2022-10-17', metrics:[{name:'合成项目',value:'1',sourceId:stagedId}]}, 409);
+  const incompleteRecognition = await fetch(base + '/api/import/draft?provider=GPT&consent=true&id=' + stagedId, {
+    method:'POST', headers:{Authorization:'Bearer ' + owner, 'Content-Type':'application/pdf'}
+  });
+  assert.ok([404,409].includes(incompleteRecognition.status), 'incomplete source must not be recognized');
+  assert.equal((await fileApi(other,'PUT',stagedPath + '&page=1',pageOne,'application/pdf')).status,404);
+  const putPage = (number, bytes) => fileApi(owner,'PUT',stagedPath + '&page=' + number,bytes,'application/pdf');
+  assert.deepEqual(await (await putPage(2,pageTwo)).json(), {saved:true});
+  assert.deepEqual(await (await putPage(2,pageTwo)).json(), {saved:true});
+  assert.equal((await putPage(2,samplePdf(21))).status,409, 'different retry must not overwrite a staged page');
+  assert.ok([404,409].includes((await fileApi(owner,'GET',stagedPath)).status), 'partially staged source must not be visible');
+  assert.deepEqual(await (await putPage(1,pageOne)).json(), {saved:true});
+  assert.equal(testSql('SELECT page_number FROM source_pages WHERE source_id=' + stagedId + ' ORDER BY page_number'), '1\n2');
+  await verifyFile(stagedPath, 'application/pdf', bookPdf);
+  await verifyFile(stagedPath + '&page=1', 'application/pdf', pageOne);
+  await verifyFile(stagedPath + '&page=2', 'application/pdf', pageTwo);
+  assert.deepEqual(await (await fileApi(owner,'DELETE',stagedPath)).json(), {deleted:true});
+  assert.equal(testSql('SELECT COUNT(*) FROM source_pages WHERE source_id=' + stagedId), '0');
+  const book = await upload('两页.pdf','application/pdf',bookPdf);
+  const bookId = Number(book.sourceId);
+  assert.ok(Number.isSafeInteger(bookId) && bookId > 0);
+  const pagesBeforeRead = testSql('SELECT page_number FROM source_pages WHERE source_id=' + bookId + ' ORDER BY page_number');
+  assert.equal(pagesBeforeRead, '1\n2', 'all PDF pages must be persisted before the first page request');
+  await verifyFile('?id=' + bookId, 'application/pdf', bookPdf);
+  const firstStored = await fileApi(owner,'GET','?id=' + bookId + '&page=1');
+  assert.equal(firstStored.status,200);
+  assert.match(Buffer.from(await firstStored.arrayBuffer()).toString('latin1'), /\/MediaBox\s*\[\s*0 0 100 100\s*\]/);
+  // Replace one cached page with a different, valid synthetic PDF. Reading it back
+  // proves that GET uses the persisted page instead of splitting the original again.
+  const cachedSentinel = samplePdf(41);
+  testSql("UPDATE source_pages SET document=X'" + cachedSentinel.toString('hex') + "' WHERE source_id=" + bookId + ' AND page_number=2');
+  const cached = await fileApi(owner,'GET','?id=' + bookId + '&page=2');
+  assert.equal(cached.status,200);
+  assert.deepEqual(Buffer.from(await cached.arrayBuffer()), cachedSentinel, 'page read must use persisted bytes');
+  assert.equal(testSql('SELECT HEX(document) FROM source_pages WHERE source_id=' + bookId + ' AND page_number=2').toLowerCase(), cachedSentinel.toString('hex'));
+  // A second staged copy preserves an unmodified second-page extraction check.
+  const originalBook = await upload('两页副本.pdf','application/pdf',bookPdf);
+  const secondPage = await fileApi(owner,'GET','?id=' + originalBook.sourceId + '&page=2');
   assert.equal(secondPage.status,200);
   const storedPage = Buffer.from(await secondPage.arrayBuffer()).toString('latin1');
   assert.match(storedPage,/\/MediaBox\s*\[\s*0 0 123 456\s*\]/);
   assert.doesNotMatch(storedPage,/0 0 100 100/);
-  await fileApi(owner,'DELETE','?id=' + book.sourceId);
-  assert.equal((await fileApi(owner,'GET','?id=' + book.sourceId + '&page=2')).status,404);
+  assert.equal((await fileApi(other,'DELETE','?id=' + bookId)).status,404);
+  assert.equal(testSql('SELECT COUNT(*) FROM source_pages WHERE source_id=' + bookId), '2');
+  assert.deepEqual(await (await fileApi(owner,'DELETE','?id=' + bookId)).json(), {deleted:true});
+  assert.equal((await fileApi(owner,'GET','?id=' + bookId + '&page=2')).status,404);
+  assert.equal(testSql('SELECT COUNT(*) FROM source_pages WHERE source_id=' + bookId), '0', 'deleted source must not leave pages');
+  await fileApi(owner,'DELETE','?id=' + originalBook.sourceId);
   const scopeName = '女项' + testId;
   const standard = {group: '隔离测试', name:scopeName, policy:'numeric', units:['kg'], sexScope:'female'};
   const catalog = await api(manager, 'POST', 'admin/standards', standard);
@@ -387,6 +456,7 @@ async function verifyAnalysisVersions() {
   await api(owner,'POST','reports',report('2024-01-01','61'));
   const latestReport = (await get(owner)).reports[0];
   versionedAnalyses = [];
+  const versions = {};
   try {
     for (const path of ['summary','trend']) {
       const selection = {provider:'DeepSeek'};
@@ -409,6 +479,7 @@ async function verifyAnalysisVersions() {
       assert.equal(second.cached,false);
       assert.ok(second.historyId > first.historyId);
       assert.notEqual(first.summary,second.summary);
+      versions[path] = {first, second, selection};
       assert.equal((await detail(first.historyId)).summary,first.summary);
       assert.equal((await detail(second.historyId)).summary,second.summary);
       assert.equal((await probe()).historyId,second.historyId);
@@ -426,6 +497,35 @@ async function verifyAnalysisVersions() {
     assert.equal((await api(owner,'POST','summary/history',{provider:'DeepSeek'})).historyId,last.historyId);
     assert.equal((await api(owner,'GET','analysis/history')).total,5);
     assert.equal(versionedAnalyses.length,5);
+    const history = () => api(owner,'GET','analysis/history');
+    const remove = (token,id,status=200) => api(token,'DELETE','analysis/history?id=' + id,undefined,status);
+    await remove(bob,last.historyId,404);
+    assert.equal((await history()).total,5);
+    await api('','DELETE','analysis/history?id=' + last.historyId,undefined,401);
+    await remove(owner,'invalid',400);
+    assert.deepEqual(await remove(owner,versions.summary.first.historyId),{deleted:true});
+    await api(owner,'GET','analysis/detail?id='+versions.summary.first.historyId,undefined,404);
+    await remove(owner,versions.summary.first.historyId,404);
+    assert.equal((await history()).total,4);
+    assert.equal((await api(owner,'POST','summary/history',{provider:'DeepSeek'})).historyId,last.historyId);
+    assert.equal((await api(owner,'POST','summary',{provider:'DeepSeek',consent:true})).summary,last.summary);
+    assert.deepEqual(await remove(owner,last.historyId),{deleted:true});
+    assert.equal((await history()).total,3);
+    assert.equal((await api(owner,'POST','summary/history',{provider:'DeepSeek'})).cached,false);
+    assert.equal((await api(owner,'GET','analysis/detail?id='+versions.summary.second.historyId)).summary,versions.summary.second.summary);
+    const trendProbe = () => api(owner,'POST','trend/history',versions.trend.selection);
+    assert.deepEqual(await remove(owner,versions.trend.second.historyId),{deleted:true});
+    assert.equal((await history()).total,2);
+    assert.equal((await trendProbe()).historyId,versions.trend.first.historyId);
+    assert.equal((await api(owner,'POST','trend',{...versions.trend.selection,consent:true})).summary,versions.trend.first.summary);
+    assert.deepEqual(await remove(owner,versions.trend.first.historyId),{deleted:true});
+    assert.equal((await trendProbe()).cached,false);
+    assert.equal((await history()).total,1);
+    assert.deepEqual(await remove(owner,versions.summary.second.historyId),{deleted:true});
+    const empty = await history();
+    assert.equal(empty.total,0);
+    assert.deepEqual(empty.entries,[]);
+    assert.equal(versionedAnalyses.length,5,'cache checks must not call the model');
   } finally { versionedAnalyses = undefined; }
 }
 

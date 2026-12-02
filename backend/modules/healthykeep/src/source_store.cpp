@@ -6,8 +6,8 @@
 #include "oi_rpcdata_reportsourcerow.h"
 #include "oi_rpcdata_sourcefilerow.h"
 #include <algorithm>
-#include "oi_rpcdata_sourcepagerow.h"
 #include <cstdio>
+#include <charconv>
 #include <memory>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -31,6 +31,7 @@ void SourceStore::LockMember(OI::Db::Batch& stBatch, uint64_t iMemberId)
 
 void SourceStore::RemoveUnusedFiles(OI::Db::Batch& stBatch, uint64_t iMemberId)
 {
+	stBatch.Add("DELETE FROM source_page_uploads WHERE member=? AND NOT EXISTS (SELECT 1 FROM report_sources s WHERE s.id=source_page_uploads.source_id AND s.member=source_page_uploads.member)", {iMemberId});
 	stBatch.Add("DELETE FROM source_pages WHERE member=? AND NOT EXISTS (SELECT 1 FROM report_sources s WHERE s.id=source_pages.source_id AND s.member=source_pages.member)", {iMemberId});
 	stBatch.Add("DELETE FROM source_files WHERE member=? AND NOT EXISTS (SELECT 1 FROM report_sources s WHERE s.file_id=source_files.id)", {OI::Db::Parameter(iMemberId)});
 }
@@ -57,7 +58,7 @@ OI::Coro::Task SourceStore::PurgeExpired()
 	}
 }
 
-OI::Db::Batch SourceStore::BuildStage(uint64_t iMemberId, const std::string& sName, const std::string& sMimeType, std::string sBytes)
+OI::Db::Batch SourceStore::BuildStage(uint64_t iMemberId, const std::string& sName, const std::string& sMimeType, const std::string& sBytes)
 {
 	SourceFileRow stFile;
 	stFile.iMember = iMemberId;
@@ -77,8 +78,10 @@ OI::Db::Batch SourceStore::BuildStage(uint64_t iMemberId, const std::string& sNa
 	return stBatch;
 }
 
-OI::Coro::TaskResult<ServiceStatus> SourceStore::Stage(uint64_t iMemberId, std::string sName, std::string sMimeType, std::string sBytes, OI::RpcData::SourceUploadResult& stResult)
+OI::Coro::TaskResult<ServiceStatus> SourceStore::Stage(uint64_t iMemberId, std::string sName, std::string sMimeType, std::string sBytes, uint32_t iPageCount, OI::RpcData::SourceUploadResult& stResult)
 {
+	uint64_t iPartialSource = 0;
+	ServiceStatus stFailure;
 	try
 	{
 		ReportFile::Validate(sMimeType, sBytes);
@@ -87,22 +90,49 @@ OI::Coro::TaskResult<ServiceStatus> SourceStore::Stage(uint64_t iMemberId, std::
 			return iByte < 32 || iByte == 127;
 		});
 		RequestError::Check(!sName.empty() && sName.size() <= 255 && !bHasControl && OI::Rpc::ValidJsonUtf8(sName), 400, "文件名为空、过长或包含无效字符");
+		RequestError::Check(!iPageCount || sMimeType == "application/pdf", 400, "只有 PDF 可以上传分页");
+		const bool bLegacyPdf = !iPageCount && sMimeType == "application/pdf";
+		if (bLegacyPdf)
+		{
+			std::string sCount;
+			const auto iCode = co_await OI::Coro::RunBlocking(RunPdfTool, sBytes, 0U, sCount);
+			RequestError::Check(iCode == 0, iCode > 0 ? iCode : 503, "无法读取 PDF 页数");
+			sCount = ReportText::Trim(std::move(sCount));
+			const auto* pEnd = sCount.data() + sCount.size();
+			const auto stParse = std::from_chars(sCount.data(), pEnd, iPageCount);
+			RequestError::Check(stParse.ec == std::errc{} && stParse.ptr == pEnd && iPageCount, 422, "PDF 页数无效");
+		}
 		co_await PurgeExpired();
-		auto stBatch = BuildStage(iMemberId, sName, sMimeType, std::move(sBytes));
+		auto stBatch = BuildStage(iMemberId, sName, sMimeType, sBytes);
+		if (iPageCount)
+		{
+			stBatch.AddExpectAffected(1, "INSERT INTO source_page_uploads(source_id,member,page_count) VALUES(LAST_INSERT_ID(),?,?)", {iMemberId, iPageCount});
+		}
 		std::vector<OI::Db::Result> vResults;
 		co_await ArchiveMgr::Instance().Transaction(std::move(stBatch), vResults);
-		const auto& stMetadata = vResults.at(vResults.size() - 2);
-		const auto iSourceId = vResults.back().iInsertId;
+		const auto& stMetadata = vResults.at(2);
+		const auto iSourceId = vResults.at(3).iInsertId;
 		SourceFileRow stFile;
 		RequestError::Check(iSourceId && stMetadata.vRows.size() == 1 && stFile.FromDbMap(stMetadata.vRows.front().mCells), 503, "暂存来源数据错误");
+		if (bLegacyPdf)
+		{
+			iPartialSource = iSourceId;
+			co_await StoreLegacyPages(iMemberId, iSourceId, iPageCount, sBytes);
+		}
 		stResult.iSourceId = iSourceId;
 		stResult.bHasThumbnail = stFile.bHasThumbnail;
 		co_return ServiceStatus{};
 	}
 	catch (const std::exception& stError)
 	{
-		co_return ServiceStatus::FromException(stError);
+		stFailure = ServiceStatus::FromException(stError);
 	}
+	if (iPartialSource)
+	{
+		OI::RpcData::SourceDeleteResult stDiscarded;
+		co_await Discard(iMemberId, iPartialSource, stDiscarded);
+	}
+	co_return stFailure;
 }
 
 OI::Coro::TaskResult<ServiceStatus> SourceStore::SaveThumbnail(uint64_t iMemberId, uint64_t iSourceId, std::string sBytes, OI::RpcData::SourceThumbnailResult& stResult)
@@ -121,8 +151,9 @@ OI::Coro::TaskResult<ServiceStatus> SourceStore::SaveThumbnail(uint64_t iMemberI
 		RequestError::Check(iCode == OI_OK, 500, "无法构造缩略图写入语句");
 		stFields.vParameters.emplace_back(iMemberId);
 		stFields.vParameters.emplace_back(iSourceId);
-		stBatch.Add("UPDATE source_files f JOIN report_sources s ON s.file_id=f.id AND s.member=f.member SET " + stFields.sAssignments + " WHERE s.member=? AND s.id=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP()) AND f.has_thumbnail=0", std::move(stFields.vParameters));
-		stBatch.Add("SELECT f.has_thumbnail FROM source_files f JOIN report_sources s ON s.file_id=f.id AND s.member=f.member WHERE s.member=? AND s.id=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP())", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(iSourceId)});
+		const std::string sVisibleSource = " WHERE s.member=? AND s.id=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP()) AND NOT EXISTS (SELECT 1 FROM source_page_uploads u WHERE u.source_id=s.id)";
+		stBatch.Add("UPDATE source_files f JOIN report_sources s ON s.file_id=f.id AND s.member=f.member SET " + stFields.sAssignments + sVisibleSource + " AND f.has_thumbnail=0", std::move(stFields.vParameters));
+		stBatch.Add("SELECT f.has_thumbnail FROM source_files f JOIN report_sources s ON s.file_id=f.id AND s.member=f.member" + sVisibleSource, {OI::Db::Parameter(iMemberId), OI::Db::Parameter(iSourceId)});
 		std::vector<OI::Db::Result> vResults;
 		co_await ArchiveMgr::Instance().Transaction(std::move(stBatch), vResults);
 		RequestError::Check(!vResults.back().vRows.empty(), 404, "未找到来源文件");
@@ -142,7 +173,7 @@ OI::Coro::TaskResult<ServiceStatus> SourceStore::Read(uint64_t iMemberId, uint64
 	try
 	{
 		std::string sSql = bThumbnail ? "SELECT f.thumbnail" : "SELECT f.mime_type,f.original";
-		sSql += " FROM report_sources s JOIN source_files f ON f.id=s.file_id AND f.member=s.member WHERE s.member=? AND s.id=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP())";
+		sSql += " FROM report_sources s JOIN source_files f ON f.id=s.file_id AND f.member=s.member WHERE s.member=? AND s.id=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP()) AND NOT EXISTS (SELECT 1 FROM source_page_uploads u WHERE u.source_id=s.id)";
 		if (bThumbnail)
 		{
 			sSql += " AND f.has_thumbnail=1";
@@ -166,7 +197,7 @@ OI::Coro::TaskResult<ServiceStatus> SourceStore::Read(uint64_t iMemberId, uint64
 OI::Coro::Task SourceStore::ReadForImport(uint64_t iMemberId, uint64_t iSourceId, bool bIncludeOriginal, SourceFile& stResult)
 {
 	std::string sSql = bIncludeOriginal ? "SELECT f.mime_type,f.original" : "SELECT f.mime_type";
-	sSql += " FROM report_sources s JOIN source_files f ON f.id=s.file_id AND f.member=s.member WHERE s.member=? AND s.id=? AND s.expires_at>UNIX_TIMESTAMP()";
+	sSql += " FROM report_sources s JOIN source_files f ON f.id=s.file_id AND f.member=s.member WHERE s.member=? AND s.id=? AND s.expires_at>UNIX_TIMESTAMP() AND NOT EXISTS (SELECT 1 FROM source_page_uploads u WHERE u.source_id=s.id)";
 	std::vector<OI::Db::Parameter> vParameters{iMemberId, iSourceId};
 	auto stRows = co_await ArchiveMgr::Instance().Query(std::move(sSql), std::move(vParameters));
 	RequestError::Check(!stRows.vRows.empty(), 404, "待识别原件不存在");
@@ -204,12 +235,13 @@ OI::Coro::TaskResult<ServiceStatus> SourceStore::Discard(uint64_t iMemberId, uin
 	}
 }
 
-namespace
+// Older clients submit only the original. qpdf runs during staging, never during reads.
+int32_t SourceStore::RunPdfTool(const std::string& sOriginal, uint32_t iPage, std::string& sOutput)
 {
-// qpdf needs seekable input. Anonymous temporary files disappear on close.
-int32_t ExtractPdfPage(std::string sOriginal, uint32_t iPage, std::string& sPage)
-{
-	const auto fnClose = [](FILE* pFile) { fclose(pFile); };
+	const auto fnClose = [](FILE* pFile)
+	{
+		fclose(pFile);
+	};
 	using File = std::unique_ptr<FILE, decltype(fnClose)>;
 	File pInput(tmpfile(), fnClose);
 	File pOutput(tmpfile(), fnClose);
@@ -219,7 +251,9 @@ int32_t ExtractPdfPage(std::string sOriginal, uint32_t iPage, std::string& sPage
 	}
 	rewind(pInput.get());
 	const auto sNumber = std::to_string(iPage);
-	const char* vArgs[] = {"prlimit", "--as=536870912", "--cpu=10", "--fsize=16777215", "--", "qpdf", "--empty", "--pages", "/proc/self/fd/0", sNumber.c_str(), "--", "-", nullptr};
+	const char* vPages[] = {"prlimit", "--as=536870912", "--cpu=10", "--fsize=16777215", "--", "qpdf", "--empty", "--pages", "/proc/self/fd/0", sNumber.c_str(), "--", "-", nullptr};
+	const char* vCount[] = {"prlimit", "--as=536870912", "--cpu=10", "--fsize=16777215", "--", "qpdf", "--show-npages", "/proc/self/fd/0", nullptr};
+	const auto vArgs = iPage ? vPages : vCount;
 	posix_spawn_file_actions_t stActions;
 	if (posix_spawn_file_actions_init(&stActions) != 0)
 	{
@@ -227,63 +261,125 @@ int32_t ExtractPdfPage(std::string sOriginal, uint32_t iPage, std::string& sPage
 	}
 	pid_t iPid = 0;
 	int iCode = posix_spawn_file_actions_adddup2(&stActions, fileno(pInput.get()), STDIN_FILENO);
-	if (!iCode) iCode = posix_spawn_file_actions_adddup2(&stActions, fileno(pOutput.get()), STDOUT_FILENO);
-	if (!iCode) iCode = posix_spawn_file_actions_addopen(&stActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-	if (!iCode) iCode = posix_spawn_file_actions_addclosefrom_np(&stActions, 3);
-	if (!iCode) iCode = posix_spawn(&iPid, "/usr/bin/prlimit", &stActions, nullptr, const_cast<char**>(vArgs), environ);
+	if (!iCode)
+	{
+		iCode = posix_spawn_file_actions_adddup2(&stActions, fileno(pOutput.get()), STDOUT_FILENO);
+	}
+	if (!iCode)
+	{
+		iCode = posix_spawn_file_actions_addopen(&stActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+	}
+	if (!iCode)
+	{
+		iCode = posix_spawn_file_actions_addclosefrom_np(&stActions, 3);
+	}
+	if (!iCode)
+	{
+		iCode = posix_spawn(&iPid, "/usr/bin/prlimit", &stActions, nullptr, const_cast<char**>(vArgs), environ);
+	}
 	posix_spawn_file_actions_destroy(&stActions);
-	if (iCode) return 503;
+	if (iCode)
+	{
+		return 503;
+	}
 	int iStatus = 0;
 	pid_t iWait;
 	do
 	{
 		iWait = waitpid(iPid, &iStatus, 0);
 	} while (iWait < 0 && errno == EINTR);
-	if (iWait < 0 || !WIFEXITED(iStatus)) return 422;
-	if (WEXITSTATUS(iStatus) == 127) return 503;
-	if (WEXITSTATUS(iStatus) != 0 && WEXITSTATUS(iStatus) != 3) return 422;
-	if (fseek(pOutput.get(), 0, SEEK_END) != 0) return 503;
+	if (iWait < 0 || !WIFEXITED(iStatus))
+	{
+		return 422;
+	}
+	if (WEXITSTATUS(iStatus) == 127)
+	{
+		return 503;
+	}
+	if (WEXITSTATUS(iStatus) != 0 && WEXITSTATUS(iStatus) != 3)
+	{
+		return 422;
+	}
+	if (fseek(pOutput.get(), 0, SEEK_END) != 0)
+	{
+		return 503;
+	}
 	const long iSize = ftell(pOutput.get());
-	if (iSize <= 0 || iSize > 16777215) return 422;
+	if (iSize <= 0 || iSize > 16777215)
+	{
+		return 422;
+	}
 	rewind(pOutput.get());
-	sPage.resize(iSize);
-	return fread(sPage.data(), 1, sPage.size(), pOutput.get()) == sPage.size() ? 0 : 503;
+	sOutput.resize(iSize);
+	return fread(sOutput.data(), 1, sOutput.size(), pOutput.get()) == sOutput.size() ? 0 : 503;
 }
+
+OI::Coro::Task SourceStore::StoreLegacyPages(uint64_t iMemberId, uint64_t iSourceId, uint32_t iPageCount, const std::string& sOriginal)
+{
+	for (uint64_t iNumber = 1; iNumber <= iPageCount; ++iNumber)
+	{
+		const auto iPage = static_cast<uint32_t>(iNumber);
+		std::string sPage;
+		if (iPageCount == 1)
+		{
+			sPage = sOriginal;
+		}
+		else
+		{
+			const auto iCode = co_await OI::Coro::RunBlocking(RunPdfTool, sOriginal, iPage, sPage);
+			RequestError::Check(iCode == 0, iCode > 0 ? iCode : 503, "无法提取 PDF 分页");
+		}
+		OI::RpcData::SourcePageResult stSaved;
+		co_await SavePage(iMemberId, iSourceId, iPage, std::move(sPage), stSaved);
+	}
+}
+
+OI::Coro::Task SourceStore::SavePage(uint64_t iMemberId, uint64_t iSourceId, uint32_t iPage, std::string sBytes, OI::RpcData::SourcePageResult& stResult)
+{
+	const auto sDigest = MemberCredential::Digest(sBytes);
+	OI::Db::Batch stBatch;
+	LockMember(stBatch, iMemberId);
+	stBatch.Add("INSERT INTO source_pages(source_id,member,page_number,document) "
+	            "SELECT u.source_id,u.member,?,? FROM source_page_uploads u JOIN report_sources s ON s.id=u.source_id AND s.member=u.member "
+	            "WHERE u.member=? AND u.source_id=? AND s.expires_at>UNIX_TIMESTAMP() AND ?<=u.page_count "
+	            "ON DUPLICATE KEY UPDATE document=source_pages.document",
+	    {iPage, OI::Db::Parameter::Binary(std::move(sBytes)), iMemberId, iSourceId, iPage});
+	stBatch.Add("SELECT p.page_number,COALESCE(SHA2(p.document,256)=?,0) AS matches FROM report_sources s "
+	            "LEFT JOIN source_pages p ON p.source_id=s.id AND p.member=s.member AND p.page_number=? "
+	            "WHERE s.id=? AND s.member=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP())", {sDigest, iPage, iSourceId, iMemberId});
+	stBatch.Add("DELETE FROM source_page_uploads WHERE member=? AND source_id=? AND page_count="
+	            "(SELECT COUNT(*) FROM source_pages p WHERE p.source_id=source_page_uploads.source_id AND p.member=source_page_uploads.member)",
+	    {iMemberId, iSourceId});
+	std::vector<OI::Db::Result> vResults;
+	co_await ArchiveMgr::Instance().Transaction(std::move(stBatch), vResults);
+	const auto& vRows = vResults.at(2).vRows;
+	RequestError::Check(!vRows.empty(), 404, "未找到可上传的来源");
+	RequestError::Check(!vRows.front().at("page_number").is_null(), 422, "来源页码无效");
+	RequestError::Check(vRows.front().at("matches").as_uint64() != 0, 409, "该页已保存且内容不同");
+	stResult.bSaved = true;
 }
 
 OI::Coro::Task SourceStore::ReadPage(uint64_t iMemberId, uint64_t iSourceId, uint32_t iPage, SourceFile& stResult)
 {
-	auto& stArchive = ArchiveMgr::Instance();
-	std::vector<OI::Db::Parameter> vParameters{iMemberId, iSourceId, iPage};
-	auto stRows = co_await stArchive.Query("SELECT p.document FROM source_pages p JOIN report_sources s ON s.id=p.source_id AND s.member=p.member WHERE p.member=? AND p.source_id=? AND p.page_number=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP())", std::move(vParameters));
-	if (!stRows.vRows.empty())
+	std::vector<OI::Db::Parameter> vParameters{iPage, iPage, iMemberId, iSourceId};
+	const auto stRows = co_await ArchiveMgr::Instance().Query(
+	    "SELECT f.mime_type,CASE WHEN f.mime_type='application/pdf' THEN p.document WHEN ?=1 THEN f.original END AS original "
+	    "FROM report_sources s JOIN source_files f ON f.id=s.file_id AND f.member=s.member "
+	    "LEFT JOIN source_pages p ON p.source_id=s.id AND p.member=s.member AND p.page_number=? "
+	    "WHERE s.member=? AND s.id=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP()) "
+	    "AND NOT EXISTS (SELECT 1 FROM source_page_uploads u WHERE u.source_id=s.id)", std::move(vParameters));
+	RequestError::Check(!stRows.vRows.empty(), 404, "未找到来源文件");
+	const auto& stRow = stRows.vRows.front();
+	if (stRow.at("original").is_null())
 	{
-		OI::RpcData::SourcePageRow stPage;
-		RequestError::Check(stPage.FromDbMap(stRows.vRows.front().mCells), 503, "来源页读取失败");
-		stResult.sBytes.assign(stPage.stDocument.Data(), stPage.stDocument.Size());
-		stResult.sMimeType = "application/pdf";
-		co_return;
+		if (stRow.at("mime_type").as_string() == "application/pdf")
+		{
+			throw RequestError(422, "未找到该页，请核对页码");
+		}
+		throw RequestError(404, "图片只有一页");
 	}
-	const auto stStatus = co_await Read(iMemberId, iSourceId, false, stResult);
-	RequestError::Check(!stStatus.iCode, stStatus.iCode, stStatus.sErrMsg);
-	if (stResult.sMimeType != "application/pdf")
-	{
-		RequestError::Check(iPage == 1, 404, "图片只有一页");
-		co_return;
-	}
-	std::string sPage;
-	const auto iCode = co_await OI::Coro::RunBlocking(ExtractPdfPage, std::move(stResult.sBytes), iPage, sPage);
-	RequestError::Check(iCode == 0, iCode, "无法提取该页，可下载原件核对页码");
-	OI::RpcData::SourcePageRow stPage;
-	stPage.stDocument.Append(sPage.data(), sPage.size());
-	OI::Db::Picked stFields;
-	RequestError::Check(OI::Db::Pick(stPage, stFields, &OI::RpcData::SourcePageRow::stDocument) == OI_OK, 503, "来源页编码失败");
-	stFields.vParameters.emplace_back(iPage);
-	stFields.vParameters.emplace_back(iSourceId);
-	stFields.vParameters.emplace_back(iMemberId);
-	OI::Db::Batch stBatch;
-	LockMember(stBatch, iMemberId);
-	stBatch.Add("INSERT INTO source_pages(document,page_number,source_id,member) SELECT ?,?,s.id,s.member FROM report_sources s WHERE s.id=? AND s.member=? AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE source_id=source_pages.source_id", std::move(stFields.vParameters));
-	co_await stArchive.Transaction(std::move(stBatch));
-	stResult.sBytes = std::move(sPage);
+	SourceFileRow stFile;
+	RequestError::Check(stFile.FromDbMap(stRow.mCells), 503, "来源页读取失败");
+	stResult.sMimeType = std::move(stFile.sMimeType);
+	stResult.sBytes.assign(stFile.stOriginal.Data(), stFile.stOriginal.Size());
 }

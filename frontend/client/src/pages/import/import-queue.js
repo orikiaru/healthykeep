@@ -39,7 +39,7 @@ export async function recognizeRow(row, { provider, alive, pending, prepare, upl
   row.sendSize = prepared.size
   if (!row.source) {
     row.state = 'uploading'
-    row.source = await upload(row.file)
+    row.source = await upload(row.file, alive)
   }
   while (alive()) {
     row.state = 'recognizing'

@@ -54,10 +54,27 @@ const path = keyPath + "GPT";
 const plain = "fixture-" + randomBytes(24).toString("hex");
 let streamRound = 0, dsPass = 0, releaseFirst;
 const firstOutputSeen = new Promise(resolve => { releaseFirst = resolve; });
-const pdf = Buffer.alloc(8 * 1024 * 1024, 0xa5);
-pdf.write("%PDF-1.7");
+function samplePdf(padding = 0) {
+  let source = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const body of ["<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>"]) {
+    offsets.push(source.length);
+    source += (offsets.length - 1) + " 0 obj\n" + body + "\nendobj\n";
+  }
+  source += " ".repeat(padding);
+  const xrefOffset = source.length;
+  source += "xref\n0 " + offsets.length + "\n0000000000 65535 f \n" +
+    offsets.slice(1).map(offset => String(offset).padStart(10,"0") + " 00000 n \n").join("");
+  return Buffer.from(source + "trailer\n<< /Root 1 0 R /Size " + offsets.length +
+    " >>\nstartxref\n" + xrefOffset + "\n%%EOF\n");
+}
+const maxPdfBytes = 8 * 1024 * 1024;
+const pdf = samplePdf(2 * maxPdfBytes - samplePdf(maxPdfBytes).length);
+assert.equal(pdf.length, maxPdfBytes);
 const png = Buffer.from("89504e470d0a1a0a", "hex");
-const gptPdf = Buffer.from("%PDF-1.7\n% synthetic fixture\n%%EOF\n");
+const gptPdf = samplePdf(1);
 let gptDocuments = 0;
 let gptDuplicateFixture = false;
 let releaseDraft;
@@ -398,7 +415,7 @@ try {
     assert.equal(invalid.status, 422, mode + " must be rejected before duplicate matching");
   }
   gptDuplicateFixture = false;
-  const otherPdf = Buffer.from("%PDF-1.7\n% another synthetic fixture\n%%EOF\n");
+  const otherPdf = samplePdf(2);
   const secondSource = await fetch("https://localhost:" + tlsPort + "/api/report/source?name=other.pdf", {
     method:"POST", headers:{Authorization:"Bearer " + owner, "Content-Type":"application/pdf"}, body:otherPdf
   });

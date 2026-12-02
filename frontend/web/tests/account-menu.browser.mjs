@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { preview } from "vite";
+import { PDFDocument } from "pdf-lib";
 
 // createRequire also resolves Playwright from an external installation via NODE_PATH.
 const require = createRequire(import.meta.url);
@@ -256,10 +257,12 @@ describe("工作台账号菜单", () => {
       await consent.check();
       await page.getByLabel("识别方式").selectOption("file");
       assert.equal(await page.getByLabel("同意将所选文件发送给模型").isChecked(), false);
-      const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
+      const pdfDocument = await PDFDocument.create(); pdfDocument.addPage();
+      const pdf = Buffer.from(await pdfDocument.save());
       let uploads = 0;
       await page.route("**/api/report/source?*", route => {
         if (route.request().method() === "GET") return route.fulfill({status:404, body:"无预览页"});
+        if (route.request().method() === "PUT") return route.fulfill({json:{saved:true}});
         assert.deepEqual(route.request().postDataBuffer(),pdf);
         uploads++;
         return route.fulfill({json:{sourceId:57}});
@@ -283,17 +286,8 @@ describe("工作台账号菜单", () => {
   it("从报告查看两页 PDF 并下载完整原件", async () => {
     const page = await browser.newPage();
     try {
-      let body = "%PDF-1.4\n";
-      const offsets = [];
-      const objects = ["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
-        ...Array(2).fill("<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 72 72] >>")];
-      for (const object of objects) {
-        offsets.push(body.length);
-        body += offsets.length + " 0 obj\n" + object + "\nendobj\n";
-      }
-      const start = body.length;
-      body += "xref\n0 5\n0000000000 65535 f \n" + offsets.map(n => String(n).padStart(10,"0") + " 00000 n \n").join("") +
-        "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n" + start + "\n%%EOF\n";
+      const pdfDocument = await PDFDocument.create(); pdfDocument.addPage([72,72]); pdfDocument.addPage([72,72]);
+      const body = Buffer.from(await pdfDocument.save());
       const metric = {code:"weight",name:"体重",value:"60",unit:"kg",sourceId:43};
       const source = {id:43,name:"血常规原件.pdf",mimeType:"application/pdf"};
       const report = {id:1,day:"2023-11-26",metrics:[metric],sources:[source]};
@@ -474,7 +468,7 @@ describe("工作台账号菜单", () => {
       await panel.getByText("暂无待确认表单。").waitFor();
       await page.getByRole("button",{name:"← 返回档案"}).click();
       await page.getByRole("button",{name:/查看历史记录/}).click();
-      await page.getByRole("button",{name:/早期分析记录/}).click();
+      await page.getByRole("button",{name:/^编号 .*早期分析记录/}).click();
       await page.getByRole("heading",{name:"早期分析记录"}).waitFor();
       await page.getByText("这条记录没有分析正文。").waitFor();
     } finally { await page.close(); }
@@ -535,7 +529,7 @@ describe("工作台账号菜单", () => {
       await page.getByRole("button",{name:/编号 1.*中性粒细胞绝对值比对/}).waitFor();
       assert.match(await page.locator(".history-date").textContent(), /^2023年11月\d+日/);
       assert.equal(details,0);
-      await page.getByRole("button",{name:/中性粒细胞绝对值比对/}).click();
+      await page.getByRole("button",{name:/^编号 1.*中性粒细胞绝对值比对/}).click();
       await page.getByRole("heading",{name:"中性粒细胞绝对值比对"}).waitFor();
       await page.getByText(/ChatGPT.*所选导入文件.*2023-11-26/).waitFor();
       await page.getByText("关联日期 2019-01-08、2023-11-26").waitFor();
@@ -604,7 +598,7 @@ describe("工作台账号菜单", () => {
       assert.deepEqual(await records.locator("strong").allTextContents(),entries.map(entry => entry.title));
       assert.deepEqual(detailCalls,[],"目录不读取任何正文");
       assert.ok(calls.includes("4"),"应根据首页最后一项的 id 获取第二页");
-      await page.getByRole("button",{name:/合成历史 12/}).click();
+      await page.getByRole("button",{name:/^编号 .*合成历史 12$/}).click();
       await page.getByText("这条分析暂时读取失败").waitFor();
       await page.getByRole("button",{name:"重试"}).click();
       await page.getByText("完整正文 12",{exact:true}).waitFor();
@@ -640,15 +634,71 @@ describe("工作台账号菜单", () => {
       await page.getByRole("button",{name:"登录",exact:true}).click();
       await page.getByRole("button",{name:"查看历史记录（2）",exact:true}).click();
       const pending = page.waitForRequest(request => request.url().endsWith("/api/analysis/detail?id=9"));
-      await page.getByRole("button",{name:/记录 9/}).click();
+      await page.getByRole("button",{name:/^编号 .*记录 9$/}).click();
       await pending;
       await page.getByRole("button",{name:"← 返回历史记录"}).click();
-      await page.getByRole("button",{name:/记录 8/}).click();
+      await page.getByRole("button",{name:/^编号 .*记录 8$/}).click();
       await page.getByText("记录正文 8").waitFor();
       release();
       assert.equal(await page.getByText("记录正文 9").count(),0);
       assert.equal(attempted,2);
     } finally { release(); await page.close(); }
+  });
+
+  it("同名历史记录按编号删除，取消和失败都保留记录", async () => {
+    const page = await browser.newPage();
+    try {
+      await mockAccountApi(page, "member", false);
+      const entries = [{id:83, title:"合成指标比对", createdAt:1700200000}, {id:82, title:"合成指标比对", createdAt:1700000000}];
+      const deletes = [], details = [];
+      await page.route("**/api/analysis/history**", async route => {
+        if (route.request().method() === "GET") return route.fulfill({json:{entries, total:entries.length, hasMore:false}});
+        const id = Number(new URL(route.request().url()).searchParams.get("id"));
+        assert.equal(route.request().method(), "DELETE");
+        deletes.push(id);
+        if (deletes.length === 1) return route.fulfill({status:503, contentType:"text/plain", body:"暂时无法删除"});
+        assert.equal(id, 82);
+        entries.splice(entries.findIndex(entry => entry.id === id), 1);
+        return route.fulfill({json:{deleted:true}});
+      });
+      await page.route("**/api/analysis/detail?*", route => {
+        details.push(new URL(route.request().url()).searchParams.get("id"));
+        return route.fulfill({json:{summary:"保留版本的正文"}});
+      });
+      await page.goto(url + "/desktop.html");
+      await page.getByLabel("账号",{exact:true}).fill("member");
+      await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      await page.getByRole("button",{name:"查看历史记录（2）"}).click();
+      const row = page.locator(".history-list li").filter({has:page.locator("#analysis-record-82")});
+      const stamp = await row.locator(".history-date").innerText();
+      const remove = row.getByRole("button",{name:/^删除/});
+      async function confirmDelete(accept) {
+        let message = "";
+        page.once("dialog", async dialog => {
+          message = dialog.message();
+          if (accept) await dialog.accept();
+          else await dialog.dismiss();
+        });
+        await remove.click();
+        assert.ok(message.includes("合成指标比对") && message.includes(stamp));
+      }
+      await confirmDelete(false);
+      assert.deepEqual(deletes, []);
+      await confirmDelete(true);
+      await page.getByRole("alert").filter({hasText:"暂时无法删除"}).waitFor();
+      assert.equal(await page.locator(".history-link").count(), 2);
+      await confirmDelete(true);
+      await row.waitFor({state:"detached"});
+      assert.deepEqual(deletes, [82, 82]);
+      assert.deepEqual(details, []);
+      await page.locator("#analysis-record-83").click();
+      await page.getByText("保留版本的正文").waitFor();
+      assert.deepEqual(details, ["83"]);
+      await page.getByRole("button",{name:"← 返回历史记录"}).click();
+      await page.getByRole("button",{name:"← 返回档案"}).click();
+      await page.getByRole("button",{name:"查看历史记录（1）",exact:true}).waitFor();
+    } finally { await page.close(); }
   });
 
   it("两个档案入口在空列表时仍可用且不显示数量", async () => {

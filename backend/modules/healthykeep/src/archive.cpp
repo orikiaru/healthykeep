@@ -403,6 +403,25 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ReadAnalysis(uint64_t iMemberId,
 	co_return ServiceStatus{};
 }
 
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::DeleteAnalysis(uint64_t iMemberId, uint64_t iHistoryId, OI::RpcData::DeleteAnalysisResult& stResult)
+{
+	try
+	{
+		OI::Db::Batch stBatch;
+		SourceStore::LockMember(stBatch, iMemberId);
+		stBatch.Add("DELETE a FROM analysis_heads a JOIN analysis_history h ON h.member=a.member AND h.fingerprint=a.version_fingerprint WHERE h.member=? AND h.id=?", {iMemberId, iHistoryId});
+		stBatch.Add("DELETE s FROM summaries s JOIN analysis_history h ON h.member=s.member AND h.fingerprint=s.fingerprint WHERE h.member=? AND h.id=?", {iMemberId, iHistoryId});
+		stBatch.AddExpectAffected(1, "DELETE FROM analysis_history WHERE member=? AND id=?", {iMemberId, iHistoryId});
+		co_await Transaction(std::move(stBatch), 404, "未找到分析记录");
+		stResult.bDeleted = true;
+		co_return ServiceStatus{};
+	}
+	catch (const std::exception& stError)
+	{
+		co_return ServiceStatus::FromException(stError);
+	}
+}
+
 OI::Coro::Task ArchiveMgr::SavePendingImport(uint64_t iMember, uint64_t iSource, const OI::RpcData::ImportResult& stDraft)
 {
 	OI::Http::Message stJson;

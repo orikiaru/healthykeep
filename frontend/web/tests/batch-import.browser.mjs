@@ -11,7 +11,7 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
   const server = await preview({root:fileURLToPath(new URL("../", import.meta.url)), configFile:false, logLevel:"error", preview:{host:"127.0.0.1",port:0}});
   const browser = await chromium.launch({channel:process.env.HK_BROWSER_CHANNEL || undefined});
   const page = await browser.newPage();
-  const uploads = [], calls = [], saves = [], thumbnails = new Map(), requestedPages = [];
+  const uploads = [], calls = [], saves = [], thumbnails = new Map(), requestedPages = [], pageUploads = [];
   const small = await PDFDocument.create(); small.addPage([200,200]);
   const smallBytes = Buffer.from(await small.save());
   const png = await page.evaluate(() => {
@@ -40,7 +40,7 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
       }
       if (path === "/api/report/source" && req.method() === "POST") {
         const name = u.searchParams.get("name"), id = name === "a.pdf" ? 1 : 2;
-        uploads.push({name, body:req.postDataBuffer()});
+        uploads.push({name, body:req.postDataBuffer(), pages:u.searchParams.get("pages")});
         return route.fulfill({json:{sourceId:id,hasThumbnail:thumbnails.has(id)}});
       }
       if (path === "/api/report/source/thumbnail") {
@@ -54,6 +54,10 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
           return route.fulfill({json:{saved:true}});
         }
         return route.fulfill({contentType:"image/jpeg",body:thumbnails.get(id)});
+      }
+      if (path === "/api/report/source" && req.method() === "PUT" && u.searchParams.has("page")) {
+        pageUploads.push({id:Number(u.searchParams.get("id")),page:Number(u.searchParams.get("page")),bytes:req.postDataBuffer()});
+        return route.fulfill({json:{saved:true}});
       }
       if (path === "/api/report/source" && u.searchParams.has("page")) {
         requestedPages.push([Number(u.searchParams.get("id")), Number(u.searchParams.get("page"))]);
@@ -108,6 +112,16 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
     assert.equal(modelBodies.get(1),null); assert.ok(modelBodies.get(2).length < largeBytes.length);
     assert.equal((await PDFDocument.load(modelBodies.get(2))).getPageCount(),2);
     assert.equal(thumbnails.size,2);
+    assert.equal(uploads[0].pages,"1"); assert.equal(uploads[1].pages,"2");
+    assert.deepEqual(pageUploads.map(({id,page}) => [id,page]), [[1,1],[2,1],[2,2]]);
+    assert.deepEqual(pageUploads[0].bytes,smallBytes);
+    for (const item of pageUploads) assert.equal((await PDFDocument.load(item.bytes)).getPageCount(),1);
+    const stagedPages = pageUploads.filter(item => item.id === 2);
+    for (let index=0; index<2; index++) {
+      const originalPage = (await PDFDocument.load(largeBytes)).getPage(index);
+      const uploadedPage = (await PDFDocument.load(stagedPages[index].bytes)).getPage(0);
+      assert.deepEqual(uploadedPage.getSize(), originalPage.getSize());
+    }
     assert.equal(uploads.length,2,"等待名额和手动重试都应复用先前上传的原件");
     assert.equal(calls.filter(x=>x===1).length,2); assert.equal(calls.filter(x=>x===2).length,2);
     await b.getByRole("button",{name:"核对表单"}).click();
@@ -201,6 +215,7 @@ test("照片和 PDF 混合排队，三个名额自动补齐，离开后停止排
       if (path === "/api/archive") return route.fulfill({json:{member:"fixture",admin:false,reports:[],providers:["DeepSeek"],documentProviders:["DeepSeek"],importConcurrency:3}});
       if (path === "/api/import/pending") return route.fulfill({json:{sources:[]}});
       if (path === "/api/analysis/history") return route.fulfill({json:{entries:[],hasMore:false}});
+      if (path === "/api/report/source" && req.method() === "PUT") return route.fulfill({json:{saved:true}});
       if (path === "/api/report/source") {
         const id = Number.parseInt(new URL(req.url()).searchParams.get("name"),10);
         uploads.push(id);
@@ -264,6 +279,7 @@ test("流中断后先恢复草稿，删除一份后保留另一份", async () =>
       if(path==="/api/archive") return route.fulfill({json:{member:"fixture",reports:[],providers:["DeepSeek"],documentProviders:["DeepSeek"]}});
       if(path==="/api/analysis/history") return route.fulfill({json:{entries:[],hasMore:false}});
       if(path==="/api/report/source" && req.method()==="POST") return route.fulfill({json:{sourceId:u.searchParams.get("name")==="a.pdf"?1:2,hasThumbnail:true}});
+      if(path==="/api/report/source" && req.method()==="PUT") return route.fulfill({json:{saved:true}});
       if(path==="/api/import/pending" && req.method()==="DELETE") { deletions.push(req.postDataJSON()); return route.fulfill({json:{}}); }
       if(path==="/api/import/pending" && u.searchParams.has("id")) { pendingChecks++; return route.fulfill({json:draft(Number(u.searchParams.get("id")))}); }
       if(path==="/api/import/pending") return route.fulfill({json:{sources:[]}});
@@ -287,5 +303,40 @@ test("流中断后先恢复草稿，删除一份后保留另一份", async () =>
     await a.getByText("已处理").waitFor(); assert.equal(await a.getByRole("button",{name:"核对表单"}).count(),0);
     assert.equal(await b.getByRole("button",{name:"核对表单"}).count(),1);
     assert.deepEqual(deletions,[{sourceIds:[1]}]);
+  } finally { await page.close(); await browser.close(); await server.close(); }
+});
+
+
+test("分页上传失败清理暂存且同批其他文件继续", async () => {
+  const {chromium} = require("playwright");
+  const server = await preview({root:fileURLToPath(new URL("../",import.meta.url)),configFile:false,logLevel:"error",preview:{host:"127.0.0.1",port:0}});
+  const browser = await chromium.launch({channel:process.env.HK_BROWSER_CHANNEL || undefined});
+  const page = await browser.newPage(), deleted = [], recognized = [], pageWrites = [];
+  try {
+    await page.route("**/api/**", route => {
+      const req = route.request(), u = new URL(req.url()), path = u.pathname;
+      if (path === "/api/auth/token") return route.fulfill({json:{token:"fixture"}});
+      if (path === "/api/archive") return route.fulfill({json:{member:"fixture",reports:[],providers:["GPT"],documentProviders:["GPT"],importConcurrency:1}});
+      if (path === "/api/import/pending") return route.fulfill({json:{sources:[]}});
+      if (path === "/api/analysis/history") return route.fulfill({json:{entries:[],total:0}});
+      if (path === "/api/report/source" && req.method() === "POST") return route.fulfill({json:{sourceId:u.searchParams.get("name") === "bad.pdf" ? 71 : 72,hasThumbnail:true}});
+      if (path === "/api/report/source" && req.method() === "PUT") {
+        const id = Number(u.searchParams.get("id")); pageWrites.push(id);
+        return id === 71 ? route.fulfill({status:503,body:"模拟分页失败"}) : route.fulfill({json:{saved:true}});
+      }
+      if (path === "/api/report/source" && req.method() === "DELETE") { deleted.push(Number(u.searchParams.get("id"))); return route.fulfill({json:{deleted:true}}); }
+      if (path === "/api/import/draft") { recognized.push(Number(u.searchParams.get("id"))); return route.fulfill({json:{day:"2024-01-01",metrics:[{name:"合成指标",value:"1"}]}}); }
+      return route.fulfill({status:404,body:"unexpected"});
+    });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/desktop.html`);
+    await page.getByLabel("账号",{exact:true}).fill("fixture"); await page.getByLabel("密码",{exact:true}).fill("password");
+    await page.getByRole("button",{name:"登录",exact:true}).click(); await page.getByRole("button",{name:"照片 / PDF 识别录入"}).click();
+    const pdf = await PDFDocument.create(); pdf.addPage(); pdf.addPage(); const bytes = Buffer.from(await pdf.save());
+    await page.locator('#importer input[type=file]').setInputFiles(["bad.pdf","ok.pdf"].map(name => ({name,mimeType:"application/pdf",buffer:bytes})));
+    const panel = page.locator('.batch-import');
+    await panel.getByLabel(/同意将所选文件发送给/).check(); await panel.getByRole("button",{name:"开始批量识别"}).click();
+    await panel.locator('.batch-row').filter({hasText:"bad.pdf"}).getByText("模拟分页失败",{exact:false}).waitFor();
+    await panel.locator('.batch-row').filter({hasText:"ok.pdf"}).getByText("识别完成，待确认").waitFor();
+    assert.deepEqual(deleted,[71]); assert.deepEqual(recognized,[72]); assert.deepEqual(pageWrites,[71,72,72]);
   } finally { await page.close(); await browser.close(); await server.close(); }
 });

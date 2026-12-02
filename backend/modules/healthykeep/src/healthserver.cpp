@@ -78,6 +78,7 @@ int32_t HealthServer::Init()
 	Register("PUT", "/api/reports", UpdateReport);
 	Register("DELETE", "/api/reports", DeleteReport);
 	Register("POST", "/api/report/source", StageSource);
+	Register("PUT", "/api/report/source", SaveSourcePage);
 	Register("GET", "/api/report/source", ReadSource);
 	Register("DELETE", "/api/report/source", DiscardSource);
 	Register("PUT", "/api/report/source/thumbnail", SaveSourceThumbnail);
@@ -88,6 +89,7 @@ int32_t HealthServer::Init()
 	Register("POST", "/api/trend/history", AnalyzeTrend);
 	Register("GET", "/api/analysis/history", GetAnalysisHistory);
 	Register("GET", "/api/analysis/detail", GetAnalysisHistory);
+	Register("DELETE", "/api/analysis/history", DeleteAnalysis);
 	Register("GET", "/api/import/pending", GetPendingImport);
 	Register("DELETE", "/api/import/pending", DiscardPendingImports);
 	Register("GET", "/api/standards", ListStandards);
@@ -306,8 +308,38 @@ OI::Coro::Task HealthServer::StageSource(const OI::Http::Request& stRequest, OI:
 		const auto* pName = stRequest.mQuery.Get("name");
 		RequestError::Check(pName && !pName->empty(), 400, "缺少来源文件名");
 		OI::RpcData::SourceUploadResult stResult;
-		const auto stStatus = co_await SourceStore::Stage(iMemberId, *pName, stRequest.sContentType, stRequest.sBody, stResult);
+		const auto* pPages = stRequest.mQuery.Get("pages");
+		const uint32_t iPageCount = pPages ? ReadPageNumber(*pPages) : 0;
+		const auto stStatus = co_await SourceStore::Stage(iMemberId, *pName, stRequest.sContentType, stRequest.sBody, iPageCount, stResult);
 		Reply(stResponse, stStatus, stResult);
+	}
+	catch (const std::exception& stError)
+	{
+		ReplyError(stResponse, ServiceStatus::FromException(stError));
+	}
+}
+
+uint32_t HealthServer::ReadPageNumber(const std::string& sNumber)
+{
+	uint32_t iPage = 0;
+	const auto* pEnd = sNumber.data() + sNumber.size();
+	const auto stParse = std::from_chars(sNumber.data(), pEnd, iPage);
+	RequestError::Check(stParse.ec == std::errc{} && stParse.ptr == pEnd && iPage > 0, 400, "页码无效");
+	return iPage;
+}
+
+OI::Coro::Task HealthServer::SaveSourcePage(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
+{
+	try
+	{
+		const auto iMemberId = co_await Authenticate(stRequest, stResponse);
+		const auto* pPage = stRequest.mQuery.Get("page");
+		RequestError::Check(pPage, 400, "缺少页码");
+		RequestError::Check(stRequest.sContentType == "application/pdf", 415, "分页文件需要 PDF 格式");
+		ReportFile::Validate(stRequest.sContentType, stRequest.sBody);
+		OI::RpcData::SourcePageResult stResult;
+		co_await SourceStore::SavePage(iMemberId, ReadId(stRequest, "来源"), ReadPageNumber(*pPage), stRequest.sBody, stResult);
+		Reply(stResponse, ServiceStatus{}, stResult);
 	}
 	catch (const std::exception& stError)
 	{
@@ -357,11 +389,8 @@ OI::Coro::Task HealthServer::ReadSource(const OI::Http::Request& stRequest, OI::
 		const auto iSource = ReadId(stRequest, "来源");
 		if (const auto* pPage = stRequest.mQuery.Get("page"))
 		{
-			uint32_t iPage = 0;
-			const auto* pEnd = pPage->data() + pPage->size();
-			const auto stParse = std::from_chars(pPage->data(), pEnd, iPage);
-			RequestError::Check(!bThumbnail && stParse.ec == std::errc{} && stParse.ptr == pEnd && iPage > 0, 400, "页码无效");
-			co_await SourceStore::ReadPage(iMemberId, iSource, iPage, stFile);
+			RequestError::Check(!bThumbnail, 400, "缩略图不接受页码");
+			co_await SourceStore::ReadPage(iMemberId, iSource, ReadPageNumber(*pPage), stFile);
 		}
 		else
 		{
@@ -689,6 +718,22 @@ OI::Coro::Task HealthServer::GetAnalysisHistory(const OI::Http::Request& stReque
 			const auto stStatus = co_await stArchive.ListAnalyses(iMember, iBefore, stResult);
 			Reply(stResponse, stStatus, stResult);
 		}
+	}
+	catch (const std::exception& stError)
+	{
+		ReplyError(stResponse, ServiceStatus::FromException(stError));
+	}
+}
+
+OI::Coro::Task HealthServer::DeleteAnalysis(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
+{
+	try
+	{
+		const auto iMemberId = co_await Authenticate(stRequest, stResponse);
+		const auto iHistoryId = ReadId(stRequest, "分析记录");
+		OI::RpcData::DeleteAnalysisResult stResult;
+		const auto stStatus = co_await ArchiveMgr::Instance().DeleteAnalysis(iMemberId, iHistoryId, stResult);
+		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
 	{

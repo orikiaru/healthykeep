@@ -9,6 +9,7 @@ const selected = ref(null)
 const paragraphs = ref([])
 const busy = ref(true)
 const error = ref('')
+const deleting = ref(false), deleteError = ref('')
 const scopes = { metric: '当前指标历史', source: '所选导入文件', report: '所选日期整份报告', comparison: '报告对比' }
 let generation = 0
 let listScroll = 0
@@ -58,7 +59,29 @@ async function loadList() {
     if (ticket === generation) busy.value = false
   }
 }
+async function remove(entry) {
+  if (deleting.value || busy.value) return
+  deleteError.value = ''
+  deleting.value = true
+  try {
+    const confirmed = await new Promise((resolve, reject) => uni.showModal({
+      title: '删除历史分析',
+      content: `确定删除「${entry.title}」？\n${entry.date || '日期未知'}`,
+      confirmText: '删除',
+      success: result => resolve(result.confirm),
+      fail: reject,
+    }))
+    if (!confirmed) return
+    const result = await request('/api/analysis/history?id=' + encodeURIComponent(entry.id), undefined, 'DELETE')
+    if (result.deleted !== true) throw Error('删除未确认，请重试。')
+    entries.value = entries.value.filter(item => item.id !== entry.id).map((item, index) => ({ ...item, index: index + 1 }))
+    emit('count', entries.value.length)
+    if (selected.value?.id === entry.id) backToList()
+  } catch (cause) { deleteError.value = cause.message || '删除失败，请重试。' }
+  finally { deleting.value = false }
+}
 async function open(entry) {
+  if (deleting.value) return
   const ticket = ++generation
   if (!selected.value) {
     listScroll = await new Promise(resolve => uni.createSelectorQuery().selectViewport()
@@ -94,7 +117,9 @@ onBeforeUnmount(() => { ++generation })
 <template>
   <view class="history">
     <template v-if="selected">
-      <button class="client-quiet back" @click="backToList">← 返回历史记录</button>
+      <button class="client-quiet back" :disabled="deleting" @click="backToList">← 返回历史记录</button>
+      <button class="client-quiet" :disabled="deleting || busy" @click="remove(selected)">删除这条记录</button>
+      <view v-if="deleteError" class="error">{{ deleteError }}</view>
       <view class="title">{{ selected.title }}</view>
       <view class="meta">编号 {{ selected.index }} · {{ selected.date }}</view>
       <view class="meta">{{ selected.provider === 'GPT' ? 'ChatGPT' : selected.provider }} · {{ scopes[selected.scope] || selected.scope }}<text v-if="selected.throughDay"> · 截至 {{ selected.throughDay }}</text></view>
@@ -109,15 +134,19 @@ onBeforeUnmount(() => { ++generation })
       <view v-else>这条记录没有分析正文。</view>
     </template>
     <template v-else>
-      <button class="client-quiet back" @click="emit('back')">← 返回档案</button>
+      <button class="client-quiet back" :disabled="deleting" @click="emit('back')">← 返回档案</button>
       <view class="title">历史分析记录</view>
+      <view v-if="deleteError" class="error">{{ deleteError }}</view>
       <view v-if="error" class="error">{{ error }} <button class="client-quiet" @click="loadList">重新读取</button></view>
       <view v-else-if="busy" class="meta">正在读取记录…</view>
       <view v-else-if="!entries.length" class="meta">暂无分析记录。</view>
-      <button v-for="entry in entries" :key="entry.id" class="history-item" @click="open(entry)">
-        <text class="number">{{ entry.index }}.</text>
-        <view class="entry"><text class="meta">{{ entry.date }}</text><text class="bold">{{ entry.title }}</text></view>
-      </button>
+      <view v-for="entry in entries" :key="entry.id" class="history-row">
+        <button class="history-item" :disabled="deleting || busy" @click="open(entry)">
+          <text class="number">{{ entry.index }}.</text>
+          <view class="entry"><text class="meta">{{ entry.date }}</text><text class="bold">{{ entry.title }}</text></view>
+        </button>
+        <button class="client-quiet delete-button" :disabled="deleting || busy" :aria-label="'删除 ' + entry.title + ' ' + entry.date" @click="remove(entry)">删除</button>
+      </view>
     </template>
   </view>
 </template>
@@ -128,7 +157,9 @@ onBeforeUnmount(() => { ++generation })
 .title { margin: 10px 0 20px; font-weight: 700; font-size: 24px; overflow-wrap: anywhere; }
 .meta, .number { color: #597168; font-size: 14px; }
 .meta { margin: 5px 0; }
-.history-item { display: flex; gap: 12px; align-items: baseline; width: 100%; padding: 12px 4px; border-top: 1px solid #d4dfda; margin: 0; border-radius: 0; background: #fff; text-align: left; line-height: 1.5; font-size: 16px; color: #172925; }
+.history-row { display: flex; align-items: center; border-top: 1px solid #d4dfda; }
+.delete-button { flex-shrink: 0; }
+.history-item { flex: 1; min-width: 0; display: flex; gap: 12px; align-items: baseline; width: 0; padding: 12px 4px; border-top: 0; margin: 0; border-radius: 0; background: #fff; text-align: left; line-height: 1.5; font-size: 16px; color: #172925; }
 .history-item::after { border: none; }
 .number { min-width: 22px; }
 .entry { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }

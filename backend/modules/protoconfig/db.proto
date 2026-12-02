@@ -112,3 +112,10 @@ rpcdata SourcePageRow db(source_pages) {
     3 [db document] [dbtype MEDIUMBLOB] Bytes stDocument;
     index idx_source_page_member(iMember,iSourceId);
 }
+
+rpcdata SourcePageUploadRow db(source_page_uploads) {
+    0 [db source_id] [dbkey] uint64_t iSourceId;
+    1 [db member] uint64_t iMember;
+    2 [db page_count] uint32_t iPageCount;
+    index idx_page_upload_member(iMember,iSourceId);
+}

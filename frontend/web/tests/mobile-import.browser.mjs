@@ -96,6 +96,12 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
         sources.set(id, { name: url.searchParams.get('name'), type: req.headers()['content-type'], bytes: req.postDataBuffer() })
         return json({ sourceId: id, hasThumbnail: true })
       }
+      if (path === '/api/report/source' && req.method() === 'PUT') {
+        const source = sources.get(Number(url.searchParams.get('id')))
+        source.pages ||= []
+        source.pages.push({number:Number(url.searchParams.get('page')), bytes:req.postDataBuffer()})
+        return json({saved:true})
+      }
       if (path === '/api/import/draft') return route.continue()
       if (path === '/api/reports' && req.method() === 'POST') {
         const body = req.postDataJSON(); saves.push(body)
@@ -145,6 +151,15 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
     assert.equal(saves.length, 0)
     for (const [id, source] of sources) {
       assert.deepEqual(source.bytes, files.get(source.name))
+      if (source.type === 'application/pdf') {
+        assert.deepEqual(source.pages.map(item => item.number), [1,2])
+        const original = await PDFDocument.load(source.bytes)
+        for (const item of source.pages) {
+          const sentPage = await PDFDocument.load(item.bytes)
+          assert.equal(sentPage.getPageCount(),1)
+          assert.deepEqual(sentPage.getPage(0).getSize(), original.getPage(item.number - 1).getSize())
+        }
+      } else assert.equal(source.pages, undefined)
       const sent = inputs.get(id)
       assert.equal(sent.consent, 'true')
       if (source.name === 'scan.png') {

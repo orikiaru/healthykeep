@@ -28,6 +28,7 @@ class HealthServer : public OI::Http::ServerManager
 	static OI::Coro::Task DeleteReport(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task Summarize(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task GetAnalysisHistory(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
+	static OI::Coro::Task DeleteAnalysis(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task GetPendingImport(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task DiscardPendingImports(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task AnalyzeTrend(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
@@ -37,6 +38,8 @@ class HealthServer : public OI::Http::ServerManager
 	static OI::Coro::Task ImportDraft(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::TaskResult<uint64_t> Authenticate(const OI::Http::Request& stRequest, OI::Http::Response& stResponse, bool* pIsAdmin = nullptr);
 	static OI::Coro::Task StageSource(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
+	static OI::Coro::Task SaveSourcePage(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
+	static uint32_t ReadPageNumber(const std::string& sNumber);
 	static OI::Coro::Task SaveSourceThumbnail(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task DiscardSource(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task ReadSource(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
