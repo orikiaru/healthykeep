@@ -1,4 +1,4 @@
-const { base } = require('../../config')
+const { apiOrigin } = require('../../config')
 let nextRow = 0
 const errorMessage = data => {
   if (typeof data === 'string') {
@@ -84,6 +84,8 @@ Page({
       editing: false, changingPassword: false, currentPassword: '', newPassword: '', metrics: [], providers: [], id: null, revision: null, day: '', error: '' })
   },
   api(path, method = 'GET', data) {
+    const base = apiOrigin()
+    if (!base) return Promise.reject(new Error('真机档案服务暂未开放，请待域名配置完成后再试。'))
     return new Promise((resolve, reject) => wx.request({
       url: base + path, method, data,
       header: { Authorization: 'Bearer ' + this.access },
@@ -107,7 +109,7 @@ Page({
   },
   async refresh() {
     const archive = await this.api('/api/archive')
-    this.setData({ ...archive, providerIndex: 0, summary: '', editing: false })
+    this.setData(Object.assign({}, archive, { providerIndex: 0, summary: '', editing: false }))
   },
   enterUsername(e) { ++this.rememberRevision; this.setData({ username: e.detail.value.trim() }) },
   enterPassword(e) { ++this.rememberRevision; this.setData({ password: e.detail.value }) },
@@ -157,7 +159,7 @@ Page({
   edit(e) {
     const report = this.data.reports[e.currentTarget.dataset.index]
     this.setData({ editing: true, id: report ? report.id : null, revision: report ? report.revision : null,
-      day: report ? report.day : today(), metrics: report ? report.metrics.map(m => ({...m, rowKey: ++nextRow})) : [blank()], error: '' })
+      day: report ? report.day : today(), metrics: report ? report.metrics.map(m => Object.assign({}, m, { rowKey: ++nextRow })) : [blank()], error: '' })
   },
   cancel() { this.setData({ editing: false, error: '' }) },
   returnHome() {
@@ -168,7 +170,7 @@ Page({
     const { index, field } = e.currentTarget.dataset
     this.setData({ ['metrics[' + index + '].' + field]: e.detail.value })
   },
-  add() { this.setData({ metrics: [...this.data.metrics, blank()] }) },
+  add() { this.setData({ metrics: this.data.metrics.concat(blank()) }) },
   remove(e) { this.setData({ metrics: this.data.metrics.filter((_, i) => i !== e.currentTarget.dataset.index) }) },
   save() {
     this.run(async () => {

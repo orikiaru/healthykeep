@@ -1,0 +1,5 @@
+<view class="home">
+  <text class="brand">HealthyKeep</text>
+  <view class="title">家庭体检档案</view>
+  <navigator class="archive-entry" url="/pages/archive/index" hover-class="archive-entry-pressed">进入体检档案</navigator>
+</view>

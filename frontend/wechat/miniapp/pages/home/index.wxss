@@ -1,0 +1,4 @@
+.home { padding: 112rpx 48rpx; }
+.home .title { margin: 16rpx 0 56rpx; }
+.archive-entry { background: #155e50; color: white; text-align: center; padding: 24rpx; border-radius: 14rpx; font-size: 32rpx; }
+.archive-entry-pressed { background: #104b40; }
