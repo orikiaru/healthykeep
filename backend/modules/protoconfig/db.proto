@@ -30,6 +30,11 @@ rpcdata SummaryRow db(summaries) {
     1 [db fingerprint] [dbkey] [dbtype VARBINARY 64] string sFingerprint;
     2 [db summary] [dbtype TEXT] string sSummary;
 }
+rpcdata AnalysisHeadRow db(analysis_heads) {
+    0 [db member] [dbkey] uint64_t iMember;
+    1 [db input_fingerprint] [dbkey] [dbtype VARBINARY 64] string sInputFingerprint;
+    2 [db version_fingerprint] [dbtype VARBINARY 64] string sVersionFingerprint;
+}
 rpcdata UsageRow db(usage) {
     0 [db member] [dbkey] uint64_t iMember;
     1 [db day] [dbkey] [dbtype CHAR 10] string sDay;

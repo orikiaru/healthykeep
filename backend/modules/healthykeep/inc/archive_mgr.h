@@ -33,8 +33,8 @@ class ArchiveMgr
 	OI::Coro::TaskResult<ServiceStatus> Erase(uint64_t iMemberId, uint64_t iReportId, uint32_t iRevision, OI::RpcData::DeleteReportResult& stResult);
 	OI::Coro::TaskResult<int32_t> ReserveModel(uint64_t iMemberId, std::string sDay, bool bImporting, std::string sProvider);
 	OI::Coro::TaskResult<int32_t> RefundModel(uint64_t iMemberId, std::string sDay, bool bImporting, std::string sProvider);
-	OI::Coro::TaskResult<std::string> LoadSummary(uint64_t iMemberId, std::string sFingerprint);
-	OI::Coro::TaskResult<int32_t> SaveSummary(uint64_t iMemberId, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary);
+	OI::Coro::Task LoadSummary(uint64_t iMemberId, const std::string& sInputFingerprint, OI::RpcData::SummaryResult& stResult, bool bIncludeBody, std::string sLegacyFingerprint = {}, const std::string& sThroughDay = {}, const std::string& sScope = {});
+	OI::Coro::Task SaveSummary(uint64_t iMemberId, const std::string& sInputFingerprint, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary, OI::RpcData::SummaryResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> ListAnalyses(uint64_t iMemberId, uint64_t iBefore, OI::RpcData::AnalysisList& stResult);
 	OI::Coro::TaskResult<ServiceStatus> ReadAnalysis(uint64_t iMemberId, uint64_t iId, OI::RpcData::SummaryResult& stResult);
 
@@ -62,6 +62,8 @@ class ArchiveMgr
 	OI::Coro::TaskResult<int32_t> Transaction(OI::Db::Batch stBatch, std::vector<OI::Db::Result>& vResults, int32_t iMismatch = 409, std::string sMismatch = {}, std::string sDuplicate = {});
 
   private:
+	static OI::Db::BoundSql LatestAnalysisQuery(uint64_t iMemberId, const std::string& sInputFingerprint, bool bIncludeBody);
+	static void ReadSummaryRow(const OI::Db::Row& stRow, OI::RpcData::SummaryResult& stResult);
 	static void CheckDb(int32_t iCode, const OI::Db::Error& stError);
 	OI::Coro::TaskResult<OI::RpcData::ArchivedReport> LoadForWrite(uint64_t iMemberId, uint64_t iReportId, const std::string& sDay);
 	OI::Coro::Task PersistReport(OI::RpcData::ArchivedReport& stReport, const OI::RpcData::ReportWrite& stInput, bool bChanged);

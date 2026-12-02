@@ -32,6 +32,11 @@ rpcdata ModelSelection json {
     1 [json consent] bool bConsent;
     2 [json text] string sText;
 }
+rpcdata AnalysisRequest json {
+    0 [json provider] string sProvider;
+    1 [json consent] bool bConsent;
+    2 [json regenerate] bool bRegenerate;
+}
 rpcdata ChatMessage json {
     0 [json role] string sRole;
     1 [json content] string sContent;
@@ -114,6 +119,7 @@ rpcdata ImportResult json {
 rpcdata SummaryResult json {
     0 [json summary] string sSummary;
     1 [json cached] bool bCached;
+    2 [json historyId] uint64_t iHistoryId;
 }
 rpcdata ReportRevision json {
     0 [json revision] uint32_t iRevision;
@@ -194,6 +200,7 @@ rpcdata MetricTrendRequest json {
     5 [json contextDay] string sContextDay;
     6 [json days] vector<string> vDays;
     7 [json sourceIds] vector<uint64_t> vSourceIds;
+    8 [json regenerate] bool bRegenerate;
 }
 rpcdata MetricTrendObservation json {
     0 [json day] string sDay;

@@ -1,11 +1,12 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import BrandHeader from '../../components/BrandHeader.vue'
 import { request, forgetPassword, clearSession, restoreSession } from '../../services/session.js'
 import MetricReport from './MetricReport.vue'
 import ReportEditor from './ReportEditor.vue'
 import { previewReportFile } from '../../services/report-files.js'
+import { createAnalysisHistory } from '../../services/analysis-history.js'
 
 const archive = ref(null)
 const selectedIndex = ref(0)
@@ -21,11 +22,21 @@ const accountOpen = ref(false)
 const currentPassword = ref('')
 const newPassword = ref('')
 const providerIndex = ref(0)
-const summary = ref('')
+const provider = computed(() => archive.value?.providers?.[providerIndex.value] || '')
+const summaryState = reactive({})
+const summaryActions = createAnalysisHistory(summaryState, {
+  path: '/api/summary', request,
+  onGenerated: () => refreshCounts(viewGeneration),
+})
 const historyCount = ref(null), pendingCount = ref(null)
 let refreshOnReturn = false
 let viewGeneration = 0
 let detailGeneration = 0
+let countsGeneration = 0
+
+watch([provider, () => archive.value?.reports, mode], ([name, reports, page]) => {
+  summaryActions.select(page === 'archive' && name && reports?.length >= 2 ? {provider:name} : null)
+})
 
 async function loadDetail() {
   const generation = ++detailGeneration
@@ -50,7 +61,6 @@ async function reload(wantedDay) {
     archive.value = result
     selectedIndex.value = Math.max(0, result.reports.findIndex(report => report.day === wantedDay))
     providerIndex.value = 0
-    summary.value = ''
     refreshCounts(generation)
     await loadDetail()
   } catch (error) {
@@ -61,13 +71,14 @@ async function reload(wantedDay) {
 }
 
 function refreshCounts(generation) {
+  const ticket = ++countsGeneration
   for (const [path, counter, count] of [
     ['/api/analysis/history', historyCount, value => value.total ?? value.entries?.length],
     ['/api/import/pending', pendingCount, value => value.sources?.length],
   ]) {
     request(path).then(value => {
-      if (generation === viewGeneration) counter.value = count(value)
-    }).catch(() => { if (generation === viewGeneration) counter.value = null })
+      if (generation === viewGeneration && ticket === countsGeneration) counter.value = count(value)
+    }).catch(() => { if (generation === viewGeneration && ticket === countsGeneration) counter.value = null })
   }
 }
 
@@ -97,6 +108,7 @@ onLoad(async () => {
 onUnload(() => {
   ++viewGeneration
   ++detailGeneration
+  summaryActions.select(null)
 })
 
 function selectReport(event) {
@@ -178,31 +190,19 @@ async function changePassword() {
 }
 function selectProvider(event) {
   providerIndex.value = Number(event.detail.value)
-  summary.value = ''
 }
-function confirmSummary(provider) {
+function confirmSummary(regenerate) {
+  const name = provider.value === 'GPT' ? 'ChatGPT' : provider.value
   return new Promise(resolve => uni.showModal({
-    title: '使用 ' + provider + ' 生成摘要',
-    content: '将向所选模型发送最近两次体检日期、指标值、单位和参考范围。请确认已获档案本人同意。',
+    title: '使用 ' + name + (regenerate ? ' 重新生成摘要' : ' 生成摘要'),
+    content: (regenerate ? '原摘要将保留在历史记录中。' : '') + '将向所选模型发送最近两次体检日期、指标值、单位和参考范围。请确认已获档案本人同意。',
     confirmText: '同意发送',
     success: result => resolve(result.confirm),
     fail: () => resolve(false),
   }))
 }
-async function analyze() {
-  if (busy.value) return
-  busy.value = true
-  status.value = ''
-  try {
-    const provider = archive.value.providers[providerIndex.value]
-    if (!await confirmSummary(provider)) return
-    const result = await request('/api/summary', { provider, consent: true }, 'POST')
-    summary.value = result.summary
-  } catch (error) {
-    status.value = error.message
-  } finally {
-    busy.value = false
-  }
+function analyze(regenerate) {
+  return summaryActions.generate(regenerate, () => confirmSummary(regenerate))
 }
 // #ifdef H5
 function openFullArchive() {
@@ -263,12 +263,18 @@ function printReport() { window.print() }
           <view class="section-title">最近两次体检摘要</view>
           <view class="muted">{{ archive.reports[1].day }} 至 {{ archive.reports[0].day }}</view>
           <view class="actions summary-controls">
-            <picker :range="archive.providers" :value="providerIndex" :disabled="busy || loading" @change="selectProvider">
+            <picker :range="archive.providers" :value="providerIndex" :disabled="busy || loading || summaryState.pending === 'generate'" @change="selectProvider">
               <view class="select-box">{{ archive.providers[providerIndex] }}　⌄</view>
             </picker>
-            <button class="client-primary" :disabled="busy || loading" @click="analyze">生成摘要</button>
+            <template v-if="summaryState.checked">
+              <button v-if="summaryState.historyId" class="client-quiet" :disabled="!!summaryState.pending || loading" @click="summaryActions.view()">查看历史摘要</button>
+              <button class="client-primary" :disabled="!!summaryState.pending || loading" @click="analyze(!!summaryState.historyId)">{{ summaryState.historyId ? '重新生成摘要' : '生成摘要' }}</button>
+            </template>
+            <button v-else-if="summaryState.error" class="client-quiet" @click="summaryActions.check()">重试查询历史摘要</button>
           </view>
-          <text v-if="summary" selectable class="summary">{{ summary }}</text>
+          <text v-if="summaryState.pending" class="muted">{{ summaryState.pending === 'check' ? '正在查询历史摘要…' : summaryState.pending === 'view' ? '正在读取历史摘要…' : '正在生成摘要…' }}</text>
+          <text v-if="summaryState.error" class="auth-error">{{ summaryState.error }}</text>
+          <text v-if="summaryState.summary" selectable class="summary">{{ summaryState.summary }}</text>
         </view>
       </template>
       <ReportEditor v-else-if="mode === 'editor'" :report="editingReport" @back="openMode('archive')" @saved="saved" />

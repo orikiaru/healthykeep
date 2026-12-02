@@ -1,5 +1,6 @@
 #include "app.h"
 #include "archive_mgr.h"
+#include "auth.h"
 #include "indicators.h"
 #include "model_service.h"
 #include "oi_http_json.h"
@@ -627,7 +628,16 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 	throw RequestError(422, sReason + "。请核对原文后重试。");
 }
 
-OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::Summary(uint64_t iMemberId, const std::string& sProvider, const ModelRoute& stRoute)
+ModelService::AnalysisMode ModelService::GetAnalysisMode(bool bHistoryOnly, bool bRegenerate)
+{
+	if (bHistoryOnly)
+	{
+		return AnalysisMode::Lookup;
+	}
+	return bRegenerate ? AnalysisMode::Regenerate : AnalysisMode::Generate;
+}
+
+OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::Summary(uint64_t iMemberId, const ModelRoute& stRoute, AnalysisMode eMode)
 {
 	auto& stManager = ArchiveMgr::Instance();
 	auto vHistory = co_await stManager.History(iMemberId);
@@ -663,21 +673,24 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::Summary(uint64_t 
 	stEntry.sThroughDay = vHistory[0].sDay;
 	stEntry.sContextDay = vHistory[1].sDay;
 	stEntry.sScope = "comparison";
-	co_return co_await CachedAnalysis(iMemberId, sProvider, stRoute, sInstruction, stMessage.sBody, std::move(stEntry));
+	co_return co_await CachedAnalysis(iMemberId, stRoute, sInstruction, stMessage.sBody, std::move(stEntry), eMode);
 }
 
-OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(uint64_t iMemberId, const std::string& sProvider, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts, OI::RpcData::AnalysisEntry stEntry, std::shared_ptr<RecognitionProgress> pProgress)
+OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts, OI::RpcData::AnalysisEntry stEntry, AnalysisMode eMode, std::string sSelectionKey, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	auto& stManager = ArchiveMgr::Instance();
-	stEntry.sProvider = sProvider;
-	stEntry.sFingerprint = MemberCredential::Digest(sInstruction + "|" + sProvider + "|" + stRoute.sModel + "|" + RouteUrl(sProvider, !stRoute.sApiKey.empty()) + (stRoute.sApiKey.empty() ? "" : "|personal") + "|" + sFacts);
-	auto sCached = co_await stManager.LoadSummary(iMemberId, stEntry.sFingerprint);
+	stEntry.sProvider = stRoute.sProvider;
+	const auto sFactsFingerprint = MemberCredential::Digest(sInstruction + "|" + stRoute.sProvider + "|" + stRoute.sModel + "|" + RouteUrl(stRoute.sProvider, stRoute.bPersonal) + (stRoute.bPersonal ? "|personal" : "") + "|" + sFacts);
+	const auto sInputFingerprint = sSelectionKey.empty() ? sFactsFingerprint : MemberCredential::Digest(sFactsFingerprint + "|" + sSelectionKey);
 	OI::RpcData::SummaryResult stResult;
-	if (!sCached.empty())
+	if (eMode != AnalysisMode::Regenerate)
 	{
-		stResult.sSummary = sCached;
-		stResult.bCached = true;
-		co_return stResult;
+		const auto sLegacyFingerprint = sSelectionKey.empty() ? std::string{} : sFactsFingerprint;
+		co_await stManager.LoadSummary(iMemberId, sInputFingerprint, stResult, eMode == AnalysisMode::Generate, sLegacyFingerprint, stEntry.sThroughDay, stEntry.sScope);
+		if (eMode == AnalysisMode::Lookup || stResult.bCached)
+		{
+			co_return stResult;
+		}
 	}
 	ModelSlot stSlot(m_stModelInUse);
 	auto sDay = ReportDate::Today();
@@ -685,17 +698,18 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(ui
 	{
 		pProgress->Round(0);
 	}
-	stResult.sSummary = co_await RequestModel(iMemberId, sDay, false, stRoute, sInstruction, sFacts, {}, {}, pProgress);
-	co_await stManager.SaveSummary(iMemberId, stEntry, stResult.sSummary);
+	stEntry.sFingerprint = eMode == AnalysisMode::Regenerate ? AuthService::RandomHex(32) : sInputFingerprint;
+	const auto sSummary = co_await RequestModel(iMemberId, sDay, false, stRoute, sInstruction, sFacts, {}, {}, pProgress);
+	co_await stManager.SaveSummary(iMemberId, sInputFingerprint, stEntry, sSummary, stResult);
 	co_return stResult;
 }
 
-OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberId, bool bTls, const OI::RpcData::MetricTrendRequest& stSelection, OI::RpcData::SummaryResult& stResult, std::shared_ptr<RecognitionProgress> pProgress)
+OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberId, bool bTls, bool bHistoryOnly, const OI::RpcData::MetricTrendRequest& stSelection, OI::RpcData::SummaryResult& stResult, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	const auto sInstruction = PromptText(m_stPrompts.vTrend);
 	try
 	{
-		RequestError::Check(stSelection.bConsent, 400, "请确认向所选模型发送该指标历史");
+		RequestError::Check(bHistoryOnly || stSelection.bConsent, 400, "请确认向所选模型发送该指标历史");
 		RequestError::Check(!stSelection.sCode.empty() && stSelection.sCode.size() <= 512 && ReportDate::Valid(stSelection.sThroughDay), 400, "指标或截止日期无效");
 		const auto vHistory = co_await ArchiveMgr::Instance().History(iMemberId);
 		const auto itSelected = std::find_if(vHistory.begin(), vHistory.end(), [&stSelection](const auto& stReport)
@@ -805,13 +819,21 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberI
 		}
 		OI::Http::Message stMessage;
 		RequestError::Check(stMessage.SetJson(stPayload) == OI_OK, 413, "趋势数据过大，请缩小分析范围");
-		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls, bHistoryOnly);
 		OI::RpcData::AnalysisEntry stEntry;
 		stEntry.sTitle = stFacts.sName + "比对";
 		stEntry.sThroughDay = stSelection.sThroughDay;
 		stEntry.sContextDay = std::move(sContextDays);
 		stEntry.sScope = sScope.empty() ? "metric" : sScope;
-		stResult = co_await CachedAnalysis(iMemberId, stSelection.sProvider, stRoute, sInstruction, stMessage.sBody, std::move(stEntry), pProgress);
+		OI::RpcData::MetricTrendRequest stIdentity;
+		stIdentity.sCode = stSelection.sCode;
+		stIdentity.sThroughDay = stSelection.sThroughDay;
+		stIdentity.sScope = stEntry.sScope;
+		stIdentity.vDays.assign(vDays.begin(), vDays.end());
+		stIdentity.vSourceIds.assign(vFiles.begin(), vFiles.end());
+		OI::Http::Message stIdentityJson;
+		RequestError::Check(stIdentityJson.SetJson(stIdentity) == OI_OK, 400, "趋势分析范围无效");
+		stResult = co_await CachedAnalysis(iMemberId, stRoute, sInstruction, stMessage.sBody, std::move(stEntry), GetAnalysisMode(bHistoryOnly, stSelection.bRegenerate), std::move(stIdentityJson.sBody), pProgress);
 		co_return ServiceStatus{};
 	}
 	catch (const std::exception& stError)
@@ -1009,13 +1031,13 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMembe
 	}
 }
 
-OI::Coro::TaskResult<ServiceStatus> ModelService::Summarize(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::SummaryResult& stResult)
+OI::Coro::TaskResult<ServiceStatus> ModelService::Summarize(uint64_t iMemberId, bool bTls, bool bHistoryOnly, const OI::RpcData::AnalysisRequest& stSelection, OI::RpcData::SummaryResult& stResult)
 {
 	try
 	{
-		RequestError::Check(stSelection.bConsent, 400, "请确认向所选模型发送文字");
-		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
-		stResult = co_await Summary(iMemberId, stSelection.sProvider, stRoute);
+		RequestError::Check(bHistoryOnly || stSelection.bConsent, 400, "请确认向所选模型发送文字");
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls, bHistoryOnly);
+		stResult = co_await Summary(iMemberId, stRoute, GetAnalysisMode(bHistoryOnly, stSelection.bRegenerate));
 
 		co_return ServiceStatus{};
 	}

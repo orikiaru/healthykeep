@@ -62,15 +62,18 @@ test('默认入口使用共享页面，指标分析须同意，历史详情按�
       const req = route.request(), url = new URL(req.url())
       const path = url.pathname
       const key = req.method() + ' ' + path
-      requests.push({ key, token: req.headers().authorization, body: req.postData() })
+      requests.push({ key, id:url.searchParams.get('id'), token: req.headers().authorization, body: req.postData() })
       const fixtures = {
         'POST /api/auth/token': { token: 'synthetic-local-session' },
         'GET /api/archive': { member: '演示账号', admin: false, providers: ['GPT'], documentProviders: ['GPT'], reports },
         'GET /api/report': { day: reports[0].day, previousDay: reports[1].day, rows: [row] },
         'GET /api/import/pending': { sources: [] },
         'GET /api/analysis/history': { entries: history, total: 1, hasMore: false },
-        'GET /api/analysis/detail': { summary: '模拟记录的完整正文' },
-        'POST /api/trend': { summary: '模拟趋势返回结果' },
+        'GET /api/analysis/detail': { summary: {71:'模拟记录的完整正文',72:'旧趋势内容',73:'旧摘要内容'}[url.searchParams.get('id')] },
+        'POST /api/trend/history': { cached:true, historyId:72 },
+        'POST /api/summary/history': { cached:true, historyId:73 },
+        'POST /api/trend': { summary:'模拟趋势返回结果',historyId:74,cached:false },
+        'POST /api/summary': { summary:'新摘要内容',historyId:75,cached:false },
         'PUT /api/reports': { saved: true },
       }
       await route.fulfill(Object.hasOwn(fixtures, key) ? { json: fixtures[key] } : { status: 404, body: '模拟接口缺失' })
@@ -93,19 +96,30 @@ test('默认入口使用共享页面，指标分析须同意，历史详情按�
     await page.locator('input:not([type=password])').first().fill('演示账号')
     await page.locator('input[type=password]').fill('fixture-password')
     await click('登录')
+    await click('查看历史摘要')
+    await page.getByText('旧摘要内容',{exact:true}).waitFor()
+    assert.equal(requests.filter(r => r.key === 'POST /api/summary').length,0)
+    await click('重新生成摘要'); await click('取消')
+    assert.equal(requests.filter(r => r.key === 'POST /api/summary').length,0)
+    await click('重新生成摘要'); await click('同意发送')
+    await page.getByText('新摘要内容',{exact:true}).waitFor()
+    assert.deepEqual(JSON.parse(requests.find(r => r.key === 'POST /api/summary').body),{provider:'GPT',consent:true,regenerate:true})
     await click('历史趋势')
     await page.getByText('模拟指标的历史趋势', { exact: true }).waitFor()
     assert.ok(await page.locator('.chart .segment').count() > 0)
     assert.equal(requests.filter(r => r.key === 'POST /api/trend').length, 0)
+    await click('查看上次分析')
+    await page.getByText('旧趋势内容',{exact:true}).waitFor()
+    assert.equal(requests.filter(r => r.key === 'POST /api/trend').length, 0)
     await page.locator('uni-checkbox').last().click()
-    await click('分析趋势并给出建议')
+    await click('重新分析')
     await page.getByText('模拟趋势返回结果').waitFor()
     const analysis = JSON.parse(requests.find(r => r.key === 'POST /api/trend').body)
-    assert.deepEqual(analysis, { code: 'fixture-metric', throughDay: reports[0].day, provider: 'GPT', consent: true, scope: 'metric' })
+    assert.deepEqual(analysis, { code: 'fixture-metric', throughDay: reports[0].day, provider: 'GPT', consent: true, scope: 'metric', regenerate:true })
     await click('← 返回报告')
     await page.getByText(/查看历史记录.*1/).last().click()
     await page.getByText('模拟分析标题', { exact: true }).waitFor()
-    assert.equal(requests.filter(r => r.key === 'GET /api/analysis/detail').length, 0)
+    assert.equal(requests.filter(r => r.key === 'GET /api/analysis/detail' && r.id === '71').length, 0)
     await page.locator('.history-item').filter({ hasText: '模拟分析标题' }).click()
     await page.getByText('模拟记录的完整正文', { exact: true }).waitFor()
     await page.goto(origin + '/mobile/#/pages/archive/index')

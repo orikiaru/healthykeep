@@ -23,6 +23,8 @@ async function mockAccountApi(page, member, admin) {
     "POST /api/auth/token": { token: "account-menu-fixture", admin },
     "GET /api/archive": { member, admin, reports: [], providers: ["DeepSeek"] },
     "GET /api/import/pending": {sources:[]},
+    "POST /api/summary/history": {cached:false,historyId:0},
+    "POST /api/trend/history": {cached:false,historyId:0},
     "GET /api/analysis/history": {entries:[],hasMore:false,total:0},
     "GET /api/standards": { standards: [] },
     "DELETE /api/auth/token": {},

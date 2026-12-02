@@ -65,7 +65,9 @@ int32_t HealthServer::Init()
 	Register("PUT", "/api/report/source/thumbnail", SaveSourceThumbnail);
 	Register("GET", "/api/report/source/thumbnail", ReadSource);
 	Register("POST", "/api/summary", Summarize);
+	Register("POST", "/api/summary/history", Summarize);
 	Register("POST", "/api/trend", AnalyzeTrend);
+	Register("POST", "/api/trend/history", AnalyzeTrend);
 	Register("GET", "/api/analysis/history", GetAnalysisHistory);
 	Register("GET", "/api/analysis/detail", GetAnalysisHistory);
 	Register("GET", "/api/import/pending", GetPendingImport);
@@ -266,10 +268,10 @@ OI::Coro::Task HealthServer::Summarize(const OI::Http::Request& stRequest, OI::H
 	try
 	{
 		const uint64_t iMemberId = co_await Authenticate(stRequest, stResponse);
-		OI::RpcData::ModelSelection stSelection;
+		OI::RpcData::AnalysisRequest stSelection;
 		RequestError::Check(stRequest.GetJson(stSelection) == OI_OK, 400, "模型请求格式错误");
 		OI::RpcData::SummaryResult stResult;
-		const auto stStatus = co_await ModelService::Summarize(iMemberId, ProviderKey::TrustedTls(stRequest), stSelection, stResult);
+		const auto stStatus = co_await ModelService::Summarize(iMemberId, ProviderKey::TrustedTls(stRequest), stRequest.sPath == "/api/summary/history", stSelection, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
@@ -683,18 +685,19 @@ OI::Coro::Task HealthServer::AnalyzeTrend(const OI::Http::Request& stRequest, OI
 		auto iMemberId = co_await Authenticate(stRequest, stResponse);
 		OI::RpcData::MetricTrendRequest stSelection;
 		RequestError::Check(stRequest.GetJson(stSelection) == OI_OK, 400, "请求格式错误");
+		const bool bHistoryOnly = stRequest.sPath == "/api/trend/history";
 		const auto* pAccept = stRequest.GetHeader("Accept");
-		if (pAccept && *pAccept == "text/event-stream")
+		if (!bHistoryOnly && pAccept && *pAccept == "text/event-stream")
 		{
 			auto fnAnalyze = [iMemberId, bTls = ProviderKey::TrustedTls(stRequest), stSelection = std::move(stSelection)](OI::RpcData::SummaryResult& stResult, const std::shared_ptr<RecognitionProgress>& pStream)
 			{
-				return ModelService::AnalyzeTrend(iMemberId, bTls, stSelection, stResult, pStream);
+				return ModelService::AnalyzeTrend(iMemberId, bTls, false, stSelection, stResult, pStream);
 			};
 			StartProgressResponse<OI::RpcData::SummaryResult>(stResponse, std::move(fnAnalyze), true);
 			co_return;
 		}
 		OI::RpcData::SummaryResult stResult;
-		const auto stStatus = co_await ModelService::AnalyzeTrend(iMemberId, ProviderKey::TrustedTls(stRequest), stSelection, stResult);
+		const auto stStatus = co_await ModelService::AnalyzeTrend(iMemberId, ProviderKey::TrustedTls(stRequest), bHistoryOnly, stSelection, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)

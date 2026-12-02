@@ -104,6 +104,7 @@ assert.equal((await get(alice)).comparison[0].delta,'+1');
 let calls=0;
 let allDisagree=false;
 let trendRequests = 0;
+let versionedAnalyses;
 let finishTrend;
 let multiExpected = null;
 const fitKeyword = '称量原值' + testId;
@@ -342,6 +343,55 @@ const parallelFileData = 'data:application/pdf;base64,' + parallelPdf.toString('
 let parallelCalls = 0, releaseImports;
 const importGate = new Promise(resolve => { releaseImports = resolve; });
 let photoInputs;
+async function verifyAnalysisVersions() {
+  const {session} = await newMember('versions');
+  const owner = session.token;
+  await api(owner,'POST','reports',report('2023-01-01','60'));
+  await api(owner,'POST','reports',report('2024-01-01','61'));
+  const latestReport = (await get(owner)).reports[0];
+  versionedAnalyses = [];
+  try {
+    for (const path of ['summary','trend']) {
+      const selection = {provider:'DeepSeek'};
+      if (path === 'trend') Object.assign(selection,{code:latestReport.metrics[0].code, throughDay:latestReport.day, scope:'metric'});
+      const probe = () => api(owner,'POST',path + '/history',selection);
+      const detail = id => api(owner,'GET','analysis/detail?id=' + id);
+      const before = versionedAnalyses.length;
+      assert.equal((await probe()).cached,false);
+      assert.equal(versionedAnalyses.length,before);
+      const first = await api(owner,'POST',path,{...selection,consent:true});
+      assert.ok(first.historyId > 0 && !first.cached);
+      const match = await probe();
+      assert.equal(match.cached,true);
+      assert.equal(match.historyId,first.historyId);
+      assert.ok(!match.summary);
+      await api(owner,'POST',path,{...selection,regenerate:true},400);
+      assert.equal((await api(owner,'POST',path,{...selection,consent:true})).summary,first.summary);
+      assert.equal(versionedAnalyses.length,before+1);
+      const second = await api(owner,'POST',path,{...selection,consent:true,regenerate:true});
+      assert.equal(second.cached,false);
+      assert.ok(second.historyId > first.historyId);
+      assert.notEqual(first.summary,second.summary);
+      assert.equal((await detail(first.historyId)).summary,first.summary);
+      assert.equal((await detail(second.historyId)).summary,second.summary);
+      assert.equal((await probe()).historyId,second.historyId);
+      assert.equal((await api(owner,'POST',path,{...selection,consent:true})).summary,second.summary);
+      await api(bob,'GET','analysis/detail?id='+second.historyId,undefined,404);
+      if (path === 'trend') {
+        const otherDay = await api(owner,'POST','trend/history',{...selection,throughDay:'2024-01-02'});
+        assert.equal(otherDay.cached,false);
+      }
+      assert.equal(versionedAnalyses.length,before+2);
+    }
+    const selection = {provider:'DeepSeek',consent:true,regenerate:true};
+    const last = await api(owner,'POST','summary',selection);
+    await api(owner,'POST','summary',selection,429);
+    assert.equal((await api(owner,'POST','summary/history',{provider:'DeepSeek'})).historyId,last.historyId);
+    assert.equal((await api(owner,'GET','analysis/history')).total,5);
+    assert.equal(versionedAnalyses.length,5);
+  } finally { versionedAnalyses = undefined; }
+}
+
 async function verifyPhotoDrafts() {
   const {session} = await newMember('photobatch');
   const {session: other} = await newMember('photoneighbor');
@@ -456,6 +506,12 @@ const relay=http.createServer(async(req,res)=>{
   const importing = reviewing || instruction === prompts.transcription;
   assert.ok(importing || [prompts.standardMatching,prompts.summary,prompts.trend].includes(instruction));
   const payload = request.messages[1].content;
+  if (versionedAnalyses && [prompts.summary,prompts.trend].includes(instruction)) {
+    versionedAnalyses.push(instruction === prompts.trend ? 'trend' : 'summary');
+    const content = '虚构分析版本 ' + versionedAnalyses.length;
+    res.setHeader('Content-Type','application/json');
+    return res.end(JSON.stringify({choices:[{message:{content}}]}));
+  }
   if (photoInputs && importing && Array.isArray(payload)) {
     photoInputs.push(payload.find(part => part.type === 'image_url')?.image_url.url);
     const content = JSON.stringify({day:'2020-01-02',sex:'unknown',metrics:[metric('62')]});
@@ -557,6 +613,7 @@ await new Promise(resolve=>relay.listen(Number(process.env.TEST_RELAY_PORT||1840
 try {
   await verifyParallelImports();
   await verifyPhotoDrafts();
+  await verifyAnalysisVersions();
   const selector={provider:'DeepSeek',consent:true};
   const draft=await api(alice,'POST','import/draft',{...selector,text:'合成报告'});
   assert.equal(draft.attempts,3);

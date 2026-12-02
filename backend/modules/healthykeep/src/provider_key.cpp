@@ -123,19 +123,31 @@ bool ProviderKey::TrustedTls(const OI::Http::Request& stRequest)
 	return sProof.size() >= 32 && pProof && pProof->size() == sProof.size() && CRYPTO_memcmp(pProof->data(), sProof.data(), sProof.size()) == 0;
 }
 
-OI::Coro::TaskResult<ModelRoute> ProviderKey::Resolve(uint64_t iMember, const std::string& sProvider, std::string sPlatformModel, bool bTls)
+OI::Coro::TaskResult<ModelRoute> ProviderKey::Resolve(uint64_t iMember, const std::string& sProvider, std::string sPlatformModel, bool bTls, bool bMetadataOnly)
 {
 	Row stRow;
 	stRow.iMember = iMember;
 	stRow.sProvider = sProvider;
 	ModelRoute stRoute{sProvider, std::move(sPlatformModel), {}};
-	if (co_await ArchiveMgr::Instance().Select(stRow, &Row::sSealed, &Row::iKeyVersion))
+	auto& stArchive = ArchiveMgr::Instance();
+	if (bMetadataOnly)
 	{
-		RequestError::Check(bTls, 403, "请使用 HTTPS 入口调用个人模型");
-		auto vKey = co_await MemberKey(iMember, stRow.iKeyVersion);
-		stRoute.sApiKey = Crypt(vKey, sProvider, stRow.sSealed, false);
-		OPENSSL_cleanse(vKey.data(), vKey.size());
+		stRoute.bPersonal = co_await stArchive.Select(stRow, &Row::iKeyVersion);
+	}
+	else
+	{
+		stRoute.bPersonal = co_await stArchive.Select(stRow, &Row::sSealed, &Row::iKeyVersion);
+	}
+	if (stRoute.bPersonal)
+	{
 		stRoute.sModel = ModelService::PersonalModel(sProvider);
+		if (!bMetadataOnly)
+		{
+			RequestError::Check(bTls, 403, "请使用 HTTPS 入口调用个人模型");
+			auto vKey = co_await MemberKey(iMember, stRow.iKeyVersion);
+			stRoute.sApiKey = Crypt(vKey, sProvider, stRow.sSealed, false);
+			OPENSSL_cleanse(vKey.data(), vKey.size());
+		}
 	}
 	RequestError::Check(!stRoute.sModel.empty(), 400, "模型未开放，请先配置个人密钥");
 	co_return stRoute;

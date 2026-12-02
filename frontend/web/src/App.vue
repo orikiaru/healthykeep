@@ -18,6 +18,7 @@ import ModelKeys from "./ModelKeys.vue";
 import PendingImports from "./PendingImports.vue";
 import BatchImport from "./BatchImport.vue";
 import AnalysisHistory from "./AnalysisHistory.vue";
+import ComparisonSummary from "./ComparisonSummary.vue";
 import MetricTrend from "./MetricTrend.vue";
 import IndicatorStandards from "./IndicatorStandards.vue";
 import SourceThumbnail from "./SourceThumbnail.vue";
@@ -1313,6 +1314,8 @@ function printReport() {
             </tbody></table
         ></template>
       </article>
+      <ComparisonSummary v-if="reports.length >= 2 && providers.length" :reports="reports" :providers="providers"
+        :provider-label="providerLabel" :api="api" @generated="historyRevision++" />
     </div>
     <PendingImports v-if="view === 'workspace' || view === 'pending-imports'" v-show="view === 'pending-imports'" :active="view === 'pending-imports'" :api="api"
       @count="pendingCount = $event" @back="returnToWorkspace" @resume="resumeDraft" />

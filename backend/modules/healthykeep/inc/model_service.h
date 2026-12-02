@@ -5,6 +5,7 @@
 #include "provider_key.h"
 #include "oi_coro.h"
 #include "oi_rpcdata_modelselection.h"
+#include "oi_rpcdata_analysisrequest.h"
 #include "oi_rpcdata_importresult.h"
 #include "oi_rpcdata_summaryresult.h"
 #include "oi_rpcdata_metrictrendrequest.h"
@@ -30,8 +31,8 @@ class ModelService
 	static std::vector<std::string> DocumentProviders(bool bPersonalDeepSeek, bool bPersonalGpt = false);
 	static OI::Coro::TaskResult<ServiceStatus> ImportDraft(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static OI::Coro::TaskResult<ServiceStatus> ImportDocument(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, const std::string& sMimeType, const std::string& sFile, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
-	static OI::Coro::TaskResult<ServiceStatus> Summarize(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::SummaryResult& stResult);
-	static OI::Coro::TaskResult<ServiceStatus> AnalyzeTrend(uint64_t iMemberId, bool bTls, const OI::RpcData::MetricTrendRequest& stSelection, OI::RpcData::SummaryResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
+	static OI::Coro::TaskResult<ServiceStatus> Summarize(uint64_t iMemberId, bool bTls, bool bHistoryOnly, const OI::RpcData::AnalysisRequest& stSelection, OI::RpcData::SummaryResult& stResult);
+	static OI::Coro::TaskResult<ServiceStatus> AnalyzeTrend(uint64_t iMemberId, bool bTls, bool bHistoryOnly, const OI::RpcData::MetricTrendRequest& stSelection, OI::RpcData::SummaryResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static OI::Coro::TaskResult<ServiceStatus> SuggestStandard(uint64_t iActorId, bool bTls, const OI::RpcData::StandardSuggestionRequest& stInput, OI::RpcData::StandardSuggestion& stResult);
 
   private:
@@ -48,8 +49,15 @@ class ModelService
 	static OI::RpcData::ImportResult Reconcile(const std::vector<DraftPass>& vPasses, std::vector<std::string>& vConflicts, bool bPdf);
 	static OI::Coro::TaskResult<std::string> RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType = {}, const std::vector<std::string>& vConflicts = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pPlatformFileId = nullptr);
 	static OI::Coro::TaskResult<OI::RpcData::ImportResult> Import(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sSource, const std::string& sMimeType, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pPlatformFileId = nullptr);
-	static OI::Coro::TaskResult<OI::RpcData::SummaryResult> Summary(uint64_t iMemberId, const std::string& sProvider, const ModelRoute& stRoute);
-	static OI::Coro::TaskResult<OI::RpcData::SummaryResult> CachedAnalysis(uint64_t iMemberId, const std::string& sProvider, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts, OI::RpcData::AnalysisEntry stEntry, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
+	enum class AnalysisMode
+	{
+		Lookup,
+		Generate,
+		Regenerate
+	};
+	static AnalysisMode GetAnalysisMode(bool bHistoryOnly, bool bRegenerate);
+	static OI::Coro::TaskResult<OI::RpcData::SummaryResult> Summary(uint64_t iMemberId, const ModelRoute& stRoute, AnalysisMode eMode);
+	static OI::Coro::TaskResult<OI::RpcData::SummaryResult> CachedAnalysis(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts, OI::RpcData::AnalysisEntry stEntry, AnalysisMode eMode, std::string sSelectionKey = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static std::atomic_flag m_stModelInUse;
 	static OI::RpcData::ModelPromptConfig m_stPrompts;
 	static std::string PromptText(const std::vector<std::string>& vLines);

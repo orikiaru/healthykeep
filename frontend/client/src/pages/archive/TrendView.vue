@@ -23,6 +23,11 @@ const previewOpen = ref(false)
 const busy = ref(false)
 const summary = ref('')
 const error = ref('')
+const historyId = ref(0)
+const historyBusy = ref(false)
+const historyError = ref('')
+const viewing = ref(false)
+let lookupGeneration = 0
 let generation = 0
 const scopes = computed(() => [
   { value: 'metric', label: '仅当前指标的历次结果' },
@@ -34,7 +39,7 @@ const providerNames = computed(() => props.providers.map(item => item === 'GPT' 
 const providerIndex = computed(() => Math.max(0, props.providers.indexOf(provider.value)))
 const preview = computed(() => contextReports(data.value, scope.value, days.value, files.value))
 const previewCount = computed(() => preview.value.reduce((sum, report) => sum + report.metrics.length, 0))
-const canAnalyze = computed(() => !busy.value && consent.value && Boolean(provider.value) &&
+const canAnalyze = computed(() => !busy.value && !historyBusy.value && !historyError.value && consent.value && Boolean(provider.value) &&
   data.value.observations.length >= 2 && (scope.value === 'metric' || previewCount.value > 0))
 const observations = computed(() => data.value.observations.map(point => ({
   day: point.day, metric: point.metric, source: data.value.borrowed.get(point.day),
@@ -42,7 +47,7 @@ const observations = computed(() => data.value.observations.map(point => ({
 
 function resetAnalysis() {
   ++generation
-  busy.value = consent.value = previewOpen.value = false
+  busy.value = viewing.value = consent.value = previewOpen.value = false
   error.value = summary.value = ''
 }
 function chooseScope(value) {
@@ -66,19 +71,58 @@ watch(() => [props.row, props.reports, props.day, props.providers], () => {
   provider.value = props.providers[0] || ''
   chooseScope('metric')
 }, { immediate: true })
-onBeforeUnmount(() => { ++generation })
+const selection = computed(() => trendRequestBody({ code: data.value.code, throughDay: props.day, provider: provider.value,
+  scope: scope.value, days: days.value, sourceIds: files.value }))
+async function lookupHistory() {
+  const body = selection.value
+  const ticket = ++lookupGeneration
+  historyId.value = 0
+  historyBusy.value = false
+  historyError.value = ''
+  summary.value = ''
+  error.value = ''
+  if (!body.provider || observations.value.length < 2 || (scope.value !== 'metric' && !previewCount.value)) return
+  historyBusy.value = true
+  try {
+    const result = await request('/api/trend/history', body, 'POST')
+    if (ticket === lookupGeneration && result.cached) historyId.value = result.historyId
+  } catch (cause) {
+    if (ticket === lookupGeneration) historyError.value = cause.message
+  } finally {
+    if (ticket === lookupGeneration) historyBusy.value = false
+  }
+}
+watch(selection, lookupHistory, { immediate: true })
+onBeforeUnmount(() => { ++generation; ++lookupGeneration })
+
+async function showHistory() {
+  if (!historyId.value || busy.value) return
+  const ticket = ++generation
+  busy.value = viewing.value = true
+  error.value = ''
+  try {
+    const result = await request('/api/analysis/detail?id=' + encodeURIComponent(historyId.value))
+    if (ticket === generation) summary.value = result.summary
+  } catch (cause) {
+    if (ticket === generation) error.value = cause.message
+  } finally {
+    if (ticket === generation) busy.value = viewing.value = false
+  }
+}
 
 async function analyze() {
   if (!canAnalyze.value) return
   const ticket = ++generation
   busy.value = true
-  error.value = summary.value = ''
+  error.value = ''
   const body = trendRequestBody({ code: data.value.code, throughDay: props.day, provider: provider.value,
     consent: consent.value, scope: scope.value, days: days.value, sourceIds: files.value })
+  if (historyId.value) body.regenerate = true
   try {
     const result = await request('/api/trend', body, 'POST')
     if (ticket === generation) {
       summary.value = result.summary
+      historyId.value = result.historyId || 0
       emit('analyzed')
     }
   } catch (cause) {
@@ -153,9 +197,13 @@ async function analyze() {
             <view v-for="(metric, index) in report.metrics" :key="index">{{ metric.name }} · {{ formatMetric(metric) }} · 参考范围 {{ metric.reference || '未填写' }}</view>
           </view>
         </view>
+        <text v-if="historyBusy" class="muted result">正在检查历史分析…</text>
+        <view v-if="historyError" class="error result">历史分析查询失败：{{ historyError }} <button class="client-quiet" :disabled="busy" @click="lookupHistory">重试查询</button></view>
+        <button v-if="historyId" class="client-quiet" :disabled="busy" @click="showHistory">查看上次分析</button>
         <checkbox-group @change="consent = $event.detail.value.length > 0"><label class="check"><checkbox value="agree" :checked="consent" :disabled="busy" />同意将当前指标历史{{ scope === 'metric' ? '' : '和所选范围内的指标' }}发送给所选模型（含日期、项目名、原值、单位和参考范围）</label></checkbox-group>
-        <button class="client-primary" :disabled="!canAnalyze" :loading="busy" @click="analyze">{{ busy ? '分析中…' : '分析趋势并给出建议' }}</button>
-        <text v-if="busy" class="muted result">分析完成后可在历史记录中查看。</text>
+        <button class="client-primary" :disabled="!canAnalyze" :loading="busy" @click="analyze">{{ busy ? '处理中…' : historyId ? '重新分析' : '分析趋势并给出建议' }}</button>
+        <text v-if="viewing" class="muted result">正在读取上次分析…</text>
+        <text v-else-if="busy" class="muted result">分析完成后可在历史记录中查看。</text>
         <text v-if="error" class="error result">{{ error }}</text>
         <text v-if="summary" selectable class="result">{{ summary }}</text>
       </template>

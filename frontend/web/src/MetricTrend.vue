@@ -10,6 +10,8 @@ const props = defineProps({
 const dialog = ref(null), chosenModel = ref(""), consent = ref(false);
 const analysis = ref(""), error = ref(""), waiting = ref(false);
 const progress = ref(null);
+const historyId = ref(0), historyBusy = ref(false), historyError = ref(""), viewing = ref(false);
+let lookup;
 const scope = ref("metric"), chosenDays = ref([]), chosenFiles = ref([]);
 const emit = defineEmits(["analyzed"]);
 const scopeLabels = {
@@ -38,9 +40,11 @@ function referenceStyle(label) {
 }
 const preview = computed(() => panels.value.find(group => group.unit === props.row.current?.unit) || panels.value[0]);
 function resetAnalysis() {
+  lookup?.abort();
+  historyBusy.value = false;
   pending?.abort();
   pending = null;
-  waiting.value = false;
+  waiting.value = viewing.value = false;
   analysis.value = error.value = "";
   consent.value = false;
 }
@@ -50,29 +54,64 @@ function open() {
   changeScope();
   chosenModel.value = props.providers[0] || "";
   dialog.value?.showModal();
+  void lookupHistory();
 }
 watch(() => [code.value, props.day, props.reports], () => {
   resetAnalysis();
   dialog.value?.close();
 });
-onBeforeUnmount(resetAnalysis);
+onBeforeUnmount(() => { resetAnalysis(); lookup?.abort(); });
+const selection = computed(() => trendRequestBody({ code: code.value, throughDay: props.day, provider: chosenModel.value,
+  scope: scope.value, days: chosenDays.value, sourceIds: chosenFiles.value }));
+watch(selection, () => { if (dialog.value?.open) void lookupHistory(); });
+async function lookupHistory() {
+  lookup?.abort();
+  const request = lookup = new AbortController();
+  historyId.value = 0;
+  historyBusy.value = false;
+  historyError.value = "";
+  analysis.value = error.value = "";
+  if (!chosenModel.value || observations.value.length < 2 || (scope.value !== "metric" && !previewReports.value.length)) return;
+  historyBusy.value = true;
+  try {
+    const result = await props.api("/api/trend/history", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(selection.value), signal: request.signal });
+    if (!request.signal.aborted && result.cached) historyId.value = result.historyId;
+  } catch (failure) {
+    if (!request.signal.aborted) historyError.value = failure.message;
+  } finally { if (!request.signal.aborted) historyBusy.value = false; }
+}
+async function showHistory() {
+  if (!historyId.value || waiting.value) return;
+  const request = pending = new AbortController();
+  waiting.value = viewing.value = true;
+  error.value = "";
+  try {
+    const result = await props.api("/api/analysis/detail?id=" + encodeURIComponent(historyId.value), { signal: request.signal });
+    if (!request.signal.aborted) analysis.value = result.summary;
+  } catch (failure) {
+    if (!request.signal.aborted) error.value = failure.message;
+  } finally { if (pending === request) waiting.value = viewing.value = false; }
+}
 async function analyze() {
-  if (!consent.value || waiting.value || observations.value.length < 2) return;
+  if (!consent.value || waiting.value || historyBusy.value || historyError.value || observations.value.length < 2) return;
   const request = (pending = new AbortController());
   progress.value = null;
   waiting.value = true;
-  error.value = analysis.value = "";
+  error.value = "";
   try {
     const result = await props.api("/api/trend", {
       method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-      body: JSON.stringify(trendRequestBody({ code: code.value, throughDay: props.day, provider: chosenModel.value,
-        consent: consent.value, scope: scope.value, days: chosenDays.value, sourceIds: chosenFiles.value })),
+      body: JSON.stringify({ ...trendRequestBody({ code: code.value, throughDay: props.day, provider: chosenModel.value,
+        consent: consent.value, scope: scope.value, days: chosenDays.value, sourceIds: chosenFiles.value }),
+        ...(historyId.value ? { regenerate: true } : {}) }),
       signal: request.signal,
     }, state => {
       if (!request.signal.aborted) progress.value = {...state, received: performance.now()};
     });
     if (!request.signal.aborted) {
       analysis.value = result.summary;
+      historyId.value = result.historyId || 0;
       emit("analyzed");
     }
   } catch (failure) {
@@ -157,12 +196,16 @@ async function analyze() {
               <ul><li v-for="metric in report.metrics" :key="metric.code">{{ metric.name }} · {{ metric.value }} {{ metric.unit }} · 参考范围 {{ metric.reference || '未填写' }}</li></ul>
             </div>
           </details>
+          <p v-if="historyBusy">正在检查历史分析…</p>
+          <p v-if="historyError" role="alert">历史分析查询失败：{{ historyError }} <button type="button" :disabled="waiting" @click="lookupHistory">重试查询</button></p>
+          <button v-if="historyId" type="button" :disabled="waiting" @click="showHistory">查看上次分析</button>
           <label class="trend-consent"><input v-model="consent" type="checkbox" :disabled="waiting" />
             同意将当前指标历史{{ scope === "metric" ? "" : "和上述范围内的检验指标" }}发送给所选模型（日期、项目名、原值、单位和参考范围）</label>
-          <button type="button" :disabled="!chosenModel || !consent || waiting || (scope !== 'metric' && !previewReports.length)" @click="analyze">
-            {{ waiting ? '分析中…' : '分析趋势并给出建议' }}</button>
-          <RecognitionProgress v-if="waiting" trend :state="progress" />
-          <p v-if="waiting">可以返回档案，分析完成后会保存到历史分析记录。</p>
+          <button type="button" :disabled="!chosenModel || !consent || waiting || historyBusy || historyError || (scope !== 'metric' && !previewReports.length)" @click="analyze">
+            {{ waiting ? '处理中…' : historyId ? '重新分析' : '分析趋势并给出建议' }}</button>
+          <RecognitionProgress v-if="waiting && !viewing" trend :state="progress" />
+          <p v-if="waiting && !viewing">可以返回档案，分析完成后会保存到历史分析记录。</p>
+          <p v-if="viewing" role="status">正在读取上次分析…</p>
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="analysis" class="trend-answer" aria-live="polite">{{ analysis }}</p>
         </template>

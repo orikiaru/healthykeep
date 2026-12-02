@@ -231,6 +231,8 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::Erase(uint64_t iMemberId, uint64
 		stBatch.AddExpectAffected(1, "DELETE FROM reports WHERE member=? AND id=? AND revision=?", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(iReportId), OI::Db::Parameter(iRevision)});
 		stBatch.Add("DELETE FROM report_metrics WHERE report_id=?", {OI::Db::Parameter(iReportId)});
 		SourceStore::RemoveUnreferenced(stBatch, iMemberId);
+		stBatch.Add("DELETE FROM analysis_heads WHERE member=?", {OI::Db::Parameter(iMemberId)});
+		stBatch.Add("DELETE FROM analysis_history WHERE member=?", {OI::Db::Parameter(iMemberId)});
 		stBatch.Add("DELETE FROM summaries WHERE member=?", {OI::Db::Parameter(iMemberId)});
 		co_await Transaction(std::move(stBatch));
 		stResult.bDeleted = true;
@@ -257,25 +259,74 @@ OI::Coro::TaskResult<int32_t> ArchiveMgr::RefundModel(uint64_t iMemberId, std::s
 	co_return OI_OK;
 }
 
-OI::Coro::TaskResult<std::string> ArchiveMgr::LoadSummary(uint64_t iMemberId, std::string sFingerprint)
+OI::Db::BoundSql ArchiveMgr::LatestAnalysisQuery(uint64_t iMemberId, const std::string& sInputFingerprint, bool bIncludeBody)
 {
-	OI::RpcData::SummaryRow stSummary(iMemberId, sFingerprint, {});
-	if (!(co_await Select(stSummary, &OI::RpcData::SummaryRow::sSummary)))
-	{
-		co_return std::string();
-	}
-	co_return stSummary.sSummary;
+	OI::Db::BoundSql stQuery;
+	stQuery.sSql = bIncludeBody ? "SELECT h.id,h.fingerprint,s.summary" : "SELECT h.id";
+	stQuery.sSql += " FROM analysis_history h JOIN summaries s ON s.member=h.member AND s.fingerprint=h.fingerprint "
+	                "WHERE h.member=? AND h.fingerprint=COALESCE((SELECT version_fingerprint FROM analysis_heads WHERE member=? AND input_fingerprint=?),?)";
+	stQuery.vParameters = {iMemberId, iMemberId, sInputFingerprint, sInputFingerprint};
+	return stQuery;
 }
 
-OI::Coro::TaskResult<int32_t> ArchiveMgr::SaveSummary(uint64_t iMemberId, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary)
+void ArchiveMgr::ReadSummaryRow(const OI::Db::Row& stRow, OI::RpcData::SummaryResult& stResult)
+{
+	OI::RpcData::SummaryRow stSummary;
+	RequestError::Check(stSummary.FromDbMap(stRow.mCells), 503, "历史分析内容无效");
+	stResult.iHistoryId = stRow.at("id").as_uint64();
+	stResult.sSummary = std::move(stSummary.sSummary);
+	stResult.bCached = true;
+}
+
+OI::Coro::Task ArchiveMgr::LoadSummary(uint64_t iMemberId, const std::string& sInputFingerprint, OI::RpcData::SummaryResult& stResult, bool bIncludeBody, std::string sLegacyFingerprint, const std::string& sThroughDay, const std::string& sScope)
+{
+	stResult = OI::RpcData::SummaryResult();
+	auto stQuery = LatestAnalysisQuery(iMemberId, sInputFingerprint, bIncludeBody);
+	auto stPage = co_await Query(std::move(stQuery.sSql), std::move(stQuery.vParameters));
+	if (stPage.vRows.empty() && !sLegacyFingerprint.empty())
+	{
+		std::string sLegacySql = bIncludeBody ? "SELECT h.id,s.summary" : "SELECT h.id";
+		sLegacySql += " FROM analysis_history h JOIN summaries s ON s.member=h.member AND s.fingerprint=h.fingerprint "
+		              "WHERE h.member=? AND h.fingerprint=? AND h.through_day=? AND h.scope=?";
+		std::vector<OI::Db::Parameter> vParameters{iMemberId, sLegacyFingerprint, sThroughDay, sScope};
+		stPage = co_await Query(std::move(sLegacySql), std::move(vParameters));
+	}
+	if (!stPage.vRows.empty())
+	{
+		ReadSummaryRow(stPage.vRows.front(), stResult);
+	}
+}
+
+OI::Coro::Task ArchiveMgr::SaveSummary(uint64_t iMemberId, const std::string& sInputFingerprint, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary, OI::RpcData::SummaryResult& stResult)
 {
 	using OI::Db::Parameter;
 	OI::Db::Batch stBatch;
+	SourceStore::LockMember(stBatch, iMemberId);
 	stBatch.Add("INSERT INTO summaries (member,fingerprint,summary) VALUES(?,?,?) ON DUPLICATE KEY UPDATE summary=summaries.summary",
 	    {Parameter(iMemberId), Parameter(stEntry.sFingerprint), Parameter(sSummary)});
 	stBatch.Add("INSERT INTO analysis_history (member,fingerprint,title,provider,scope,through_day,context_day,created_at) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE id=analysis_history.id",
 	    {Parameter(iMemberId), Parameter(stEntry.sFingerprint), Parameter(stEntry.sTitle), Parameter(stEntry.sProvider), Parameter(stEntry.sScope), Parameter(stEntry.sThroughDay), Parameter(stEntry.sContextDay)});
-	co_return co_await Transaction(std::move(stBatch));
+	std::string sHeadSql = "INSERT INTO analysis_heads (member,input_fingerprint,version_fingerprint) VALUES(?,?,?) ON DUPLICATE KEY UPDATE version_fingerprint=";
+	std::vector<Parameter> vHeadParameters{iMemberId, sInputFingerprint, stEntry.sFingerprint};
+	if (sInputFingerprint == stEntry.sFingerprint)
+	{
+		// A first generation finishing late must not displace an explicit regeneration.
+		sHeadSql += "analysis_heads.version_fingerprint";
+	}
+	else
+	{
+		sHeadSql += "?";
+		vHeadParameters.emplace_back(stEntry.sFingerprint);
+	}
+	stBatch.Add(std::move(sHeadSql), std::move(vHeadParameters));
+	auto stQuery = LatestAnalysisQuery(iMemberId, sInputFingerprint, true);
+	stBatch.Add(std::move(stQuery.sSql), std::move(stQuery.vParameters));
+	std::vector<OI::Db::Result> vResults;
+	co_await Transaction(std::move(stBatch), vResults);
+	const auto& stRows = vResults.back().vRows;
+	RequestError::Check(!stRows.empty(), 503, "分析结果未存入历史");
+	ReadSummaryRow(stRows.front(), stResult);
+	stResult.bCached = vResults.at(1).iAffected == 0 || stRows.front().at("fingerprint").as_string() != stEntry.sFingerprint;
 }
 
 OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ListAnalyses(uint64_t iMemberId, uint64_t iBefore, OI::RpcData::AnalysisList& stResult)
@@ -310,12 +361,9 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ListAnalyses(uint64_t iMemberId,
 OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ReadAnalysis(uint64_t iMemberId, uint64_t iId, OI::RpcData::SummaryResult& stResult)
 {
 	std::vector<OI::Db::Parameter> vParams{OI::Db::Parameter(iMemberId), OI::Db::Parameter(iId)};
-	const auto stPage = co_await Query("SELECT s.summary FROM analysis_history h JOIN summaries s ON s.member=h.member AND s.fingerprint=h.fingerprint WHERE h.member=? AND h.id=?", std::move(vParams));
+	const auto stPage = co_await Query("SELECT h.id,s.summary FROM analysis_history h JOIN summaries s ON s.member=h.member AND s.fingerprint=h.fingerprint WHERE h.member=? AND h.id=?", std::move(vParams));
 	RequestError::Check(!stPage.vRows.empty(), 404, "未找到分析记录");
-	OI::RpcData::SummaryRow stRow;
-	RequestError::Check(stRow.FromDbMap(stPage.vRows.front().mCells), 503, "历史分析内容无效");
-	stResult.sSummary = std::move(stRow.sSummary);
-	stResult.bCached = true;
+	ReadSummaryRow(stPage.vRows.front(), stResult);
 	co_return ServiceStatus{};
 }
 
