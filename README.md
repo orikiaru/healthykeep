@@ -24,6 +24,14 @@ done
 
 以上循环仅用于空库初始化。已有部署先备份并核对结构，按部署版本差异增量导入生成的 `provider_keys.sql`、`report_metrics.sql`、`source_pages.sql`、`analysis_history.sql`、`pending_imports.sql` 和 `model_route_usage.sql`，不要重复执行全量初始化；检查命令退出状态和错误。再执行 `backend/tools/backfill-analysis-history.sql` 回填已有分析历史，检查退出状态；先确认生成目录包含所有所需 SQL。本项目不兼容或迁移原 SQLite 数据。
 
+将上一版业务库升级到摘要和趋势版本管理时，先备份并选定当前使用的库。使用已配置身份的 MySQL 客户端，从仓库根目录增量导入本次新增的表。
+
+```sh
+mysql --database="${HEALTHYKEEP_MYSQL_DATABASE:-healthykeep}" < backend/module/mysql_script/analysis_heads.sql
+```
+
+导入成功后切换业务程序。旧分析正文和历史编号继续保留，重新生成成功后，新表指向该组输入的最新版本。
+
 设置业务进程环境变量：`HEALTHYKEEP_MYSQL_HOST`（默认 `127.0.0.1`）、`HEALTHYKEEP_MYSQL_PORT`（默认 `3306`）、`HEALTHYKEEP_MYSQL_DATABASE`（默认 `healthykeep`）、必填的 `HEALTHYKEEP_MYSQL_USER`、`HEALTHYKEEP_MYSQL_PASSWORD` 和可选的 `HEALTHYKEEP_MYSQL_CA`（CA 文件路径）。通过安全的环境注入方式提供密码。 Redis 地址、端口和超时在 `backend/deploy/config/healthykeep.toml` 的 `[RedisClient]` 中配置；如实例启用认证，通过安全的环境注入方式设置 `HEALTHYKEEP_REDIS_PASSWORD`。部署时应使用专用 Redis 并限制网络访问。
 
 ## 账号与管理员
@@ -141,6 +149,8 @@ export HEALTHYKEEP_MODEL_ROUTES=/etc/healthykeep/model-routes.json
 
 档案工作台的「查看历史记录」和「核对未确认表单」按钮在有记录时显示数量。点击「查看历史记录」后，子页显示按编号、日期和标题组成的全量清单。选择一条才读取完整正文，返回清单时保留原位置，读取失败可单独重试。点击「核对未确认表单」可逐份核对照片或 PDF 的草稿。
 
+最近两次体检摘要与单项指标趋势都会先查当前账号、模型及所选数据的分析历史。已有摘要时可选「查看历史摘要」或「重新生成摘要」，指标趋势对应「查看上次分析」和「重新分析」。查看只读取已保存的正文。重新生成前需同意发送，成功后记录新版本，旧正文仍可从「查看历史记录」打开。
+
 每个指标可以展开截至所选日期的历史曲线和原值表。趋势分析有三个范围：默认仅当前指标历史；可加上所选日期同一导入文件的指标；或加上所选日期整份报告的指标。切换范围或日期会重置同意，发送前预览日期、项目名、原值、单位和参考范围，不发送文件或 ID。服务器从本人的记录构造输入；提示词要求说明偏离可能的影响，区分指标本身影响与可能提示的情况，结合程度和持续时间作有条件的描述。按成员、模型、提示词和数据内容缓存，同一输入重复查看可复用结果。
 
 
@@ -160,6 +170,16 @@ npm --prefix frontend/client run build:mp-weixin
 npm --prefix frontend/client run build:app
 ```
 
-Web 构建将 H5 和桌面工具一起放入 `frontend/web/dist`。微信代码生成至 `frontend/wechat/miniapp/generated`，微信开发者工具导入 `frontend/wechat`。App 资源生成至 `frontend/client/dist/build/app`，签名、安装和设备验收仍需在 Android、iOS 设备完成。既有 Capacitor 工程保留给历史壳工程使用。正式设备通过构建时的 `VITE_API_BASE_URL` 访问证书有效的 HTTPS 业务服务，微信后台还需设置合法域名。构建与验收步骤见[业务回归手册](docs/testing.md)。
+Web 构建将 H5 和桌面工具一起放入 `frontend/web/dist`。微信代码生成至 `frontend/wechat/miniapp/generated`，微信开发者工具导入 `frontend/wechat`。App 资源生成至 `frontend/client/dist/build/app`，签名、安装和设备验收仍需在 Android、iOS 设备完成。既有 Capacitor 工程保留给历史壳工程使用。
+
+打包时用 `--api-base-url` 传入本次发布的 HTTPS 服务地址，支持域名和端口。下例为故意不可达的虚构域名，验收弱网或断网提示时可以直接使用。测试包、正式包和内网包分别换成设备可访问的地址。
+
+```sh
+npm --prefix frontend/web run build -- --api-base-url=https://archive.example.invalid
+npm --prefix frontend/client run build:mp-weixin -- --api-base-url=https://archive.example.invalid
+npm --prefix frontend/client run build:app -- --api-base-url=https://archive.example.invalid
+```
+
+命令行参数优先于环境变量 `VITE_API_BASE_URL`，微信模拟器也使用显式指定的地址。两者都省略时，网页访问同源 API，只有微信开发版模拟器自动连接本机 WSL 预览。手机需要带有实际服务地址的安装包，微信后台还需配置合法请求和下载域名。网页资源和 API 分属不同域名时，API 入口需允许该网页来源跨域访问。不同显式服务地址分别保存本机登录偏好与凭据。构建与验收步骤见[业务回归手册](docs/testing.md)。
 
 业务 API 成功时返回 JSON 对象；错误以 HTTP 状态码和 UTF-8 纯文本说明返回。
