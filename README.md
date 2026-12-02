@@ -46,7 +46,7 @@ npm --prefix frontend/web run build
 node frontend/web/dev-server.mjs
 ```
 
-浏览器打开 http://127.0.0.1:8765。该开发服务默认监听本机 8765，把 `/api/` 转发到本机 8766；可分别通过 `HEALTHYKEEP_WEB_PORT` 和 `HEALTHYKEEP_API_PORT` 调整。生产环境应部署 `frontend/web/dist` 静态资源（参见 `frontend/web/nginx.conf.example`），由 Web 入口把 `/api/` 转发至业务服务。当前 Linux 试用入口使用 HTTP 17011，业务 HTTP、MySQL 和 Redis 都仅监听回环地址。微信小程序位于 `frontend/wechat`，真机接入需配置 HTTPS 合法域名和客户端地址。
+浏览器打开 http://127.0.0.1:8765。该开发服务默认监听本机 8765，把 `/api/` 转发到本机 8766；可分别通过 `HEALTHYKEEP_WEB_PORT` 和 `HEALTHYKEEP_API_PORT` 调整。生产环境应部署 `frontend/web/dist` 静态资源（参见 `frontend/web/nginx.conf.example`），由 Web 入口把 `/api/` 转发至业务服务。Linux 的 HTTP 17011 试用入口在审核期间已停止，业务 HTTP、MySQL 和 Redis 都仅监听回环地址。微信小程序位于 `frontend/wechat`，使用原生首页，通过「进入体检档案」进入登录和档案页面，微信导航返回首页。开发者工具的 develop 环境使用本地预览 API `https://127.0.0.1:28453`，需要本机提供该 HTTPS 入口。真机接入待审核及配置：在微信后台设置 request 合法 HTTPS 域名，并在 `frontend/wechat/miniapp/config.js` 中填入正式服务地址；真机验证尚未完成。
 
 ## 模型转发
 
