@@ -379,7 +379,7 @@ describe("工作台账号菜单", () => {
       await panel.getByText("暂无待确认表单。").waitFor();
       await page.getByRole("button",{name:"← 返回档案"}).click();
       await page.getByRole("button",{name:/查看历史记录/}).click();
-      await page.getByRole("button",{name:"早期分析记录"}).click();
+      await page.getByRole("heading",{name:"早期分析记录"}).waitFor();
       await page.getByText("这条记录没有分析正文。").waitFor();
     } finally { await page.close(); }
   });
@@ -413,7 +413,7 @@ describe("工作台账号菜单", () => {
     } finally { release(); await page.close(); }
   });
 
-  it("登录预载个人分析列表，按需加载详情", async () => {
+  it("档案只显示数量，点击历史按钮即显示完整分析", async () => {
     const page = await browser.newPage();
     try {
       let lists = 0, details = 0;
@@ -436,14 +436,15 @@ describe("工作台账号菜单", () => {
       assert.equal(lists,1);
       assert.equal(details,0);
       await page.getByRole("button",{name:/查看历史记录/}).click();
-      await page.getByRole("button",{name:/年.*月.*日.*时.*分.*秒.*中性粒细胞绝对值比对/}).click();
+      await page.getByRole("heading",{name:/年.*月.*日.*时.*分.*秒.*中性粒细胞绝对值比对/}).waitFor();
       const answer = page.locator(".analysis-answer");
       await answer.waitFor();
       assert.deepEqual(await answer.locator(":scope > *").allTextContents(),["变化","测试用历史分析正文","第二条结论"]);
       assert.equal(await answer.locator("strong").textContent(),"第二条结论");
       assert.equal(await page.getByRole("button",{name:"下一条"}).count(),0);
       assert.equal(details,1);
-      await page.getByRole("button",{name:"返回记录列表"}).click();
+      await page.goBack();
+      await page.getByRole("button",{name:"查看历史记录（1）"}).waitFor();
       assert.equal(await page.getByText("测试用历史分析正文").count(),0);
     } finally {
       await page.close();
@@ -468,8 +469,17 @@ describe("工作台账号菜单", () => {
         assert.equal(cursor,"4");
         return route.fulfill({json:{entries:entries.slice(20),hasMore:false,total:23}});
       });
-      await page.route("**/api/analysis/detail?id=1",route => route.fulfill({json:{summary:
-        "# 首段标题\n- 第一条完整内容\n- **第二条完整内容**\n# 末段标题\n- 最后一条完整内容"}}));
+      const detailCalls = [];
+      const nineLines = Array.from({length:9}, (_,index) => "合成 GGT 分析第 " + (index+1) + " 段");
+      await page.route("**/api/analysis/detail?*",route => {
+        const id = Number(new URL(route.request().url()).searchParams.get("id"));
+        if (id === 12 && !detailCalls.includes(id)) {
+          detailCalls.push(id);
+          return route.fulfill({status:503,contentType:"text/plain",body:"这条分析暂时读取失败"});
+        }
+        detailCalls.push(id);
+        return route.fulfill({json:{summary:id === 1 ? nineLines.join("\n") : "完整正文 " + id}});
+      });
       await page.goto(url);
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
@@ -484,17 +494,52 @@ describe("工作台账号菜单", () => {
       await page.getByRole("button",{name:"← 返回档案"}).click();
       await page.getByRole("button",{name:"查看历史记录（23）",exact:true}).click();
       await page.getByRole("heading",{name:"历史分析记录"}).waitFor();
-      await page.getByRole("button",{name:"合成历史 23",exact:true}).waitFor();
-      await page.getByRole("button",{name:"合成历史 1",exact:true}).click();
-      const answer = page.locator(".analysis-answer");
-      await answer.waitFor();
-      assert.deepEqual(await answer.locator(":scope > *").allTextContents(),["首段标题","第一条完整内容","第二条完整内容","末段标题","最后一条完整内容"]);
+      await page.getByText(nineLines[8],{exact:true}).waitFor();
+      const records = page.locator(".history-entry");
+      assert.deepEqual(await records.getByRole("heading",{level:2}).allTextContents(),entries.map(entry => entry.title));
+      assert.deepEqual(await records.last().locator(".analysis-answer > p").allTextContents(),nineLines);
       assert.ok(calls.includes("4"),"应根据首页最后一项的 id 获取第二页");
-      await page.getByRole("button",{name:"返回记录列表"}).click();
-      await page.getByRole("button",{name:"合成历史 1",exact:true}).waitFor();
+      await page.getByRole("region",{name:"合成历史 12",exact:true}).getByRole("button",{name:"重试"}).click();
+      await page.getByText("完整正文 12",{exact:true}).waitFor();
+      assert.equal(await records.locator(".analysis-answer").count(),23);
+      assert.equal(detailCalls.length,24,"只重新读取失败的那一条正文");
+      assert.equal(await page.getByRole("button",{name:/上一条|下一条|返回记录列表/}).count(),0);
       await page.getByRole("button",{name:"← 返回档案"}).click();
       await page.getByRole("button",{name:"查看历史记录（23）",exact:true}).waitFor();
     } finally { await page.close(); }
+  });
+
+  it("返回档案会停止未完成的历史读取，再次打开能显示全部正文", async () => {
+    const page = await browser.newPage();
+    let release;
+    const gate = new Promise(resolve => {release = resolve;});
+    try {
+      await mockAccountApi(page,"member",false);
+      const entries = Array.from({length:9},(_,i) => ({id:9-i,title:"记录 " + (9-i)}));
+      await page.route("**/api/analysis/history",route => route.fulfill({json:{entries,hasMore:false,total:9}}));
+      let attempted = 0;
+      await page.route("**/api/analysis/detail?*",async route => {
+        ++attempted;
+        await gate;
+        const id = new URL(route.request().url()).searchParams.get("id");
+        await route.fulfill({json:{summary:"记录正文 " + id}}).catch(() => {});
+      });
+      await page.goto(url);
+      await page.getByLabel("账号",{exact:true}).fill("member");
+      await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      const open = page.getByRole("button",{name:"查看历史记录（9）",exact:true});
+      const fourth = page.waitForRequest(request => request.url().endsWith("/api/analysis/detail?id=6"));
+      await open.click();
+      await fourth;
+      await page.getByRole("button",{name:"← 返回档案"}).click();
+      await open.waitFor();
+      release();
+      await open.click();
+      await page.getByText("记录正文 1",{exact:true}).waitFor();
+      assert.equal(attempted,4+9,"上次打开时尚未派发的请求应当取消");
+      assert.equal(await page.locator(".history-entry .analysis-answer").count(),9);
+    } finally { release(); await page.close(); }
   });
 
   it("两个档案入口在空列表时仍可用且不显示数量", async () => {
