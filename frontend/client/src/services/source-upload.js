@@ -1,3 +1,4 @@
+import { sha256 } from 'js-sha256'
 import { PDFDocument } from 'pdf-lib'
 import { maxReportBytes, pdfType } from './report-files-types.js'
 
@@ -21,7 +22,43 @@ async function copyPage(document, index) {
   return bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
 }
 
-export async function uploadReportSource({ name, type, original, send, thumbnail, checkActive }) {
+// Serialize check + stage for identical PDFs chosen together. Only the server decides ownership.
+const uploads = new Map()
+
+export async function uploadReportSource(options) {
+  if (options.type !== pdfType) return stageOriginal(options)
+  const original = options.original
+  const bytes = typeof original.arrayBuffer === 'function' ? await original.arrayBuffer() : original
+  const hash = sha256(new Uint8Array(bytes))
+  const previous = uploads.get(hash)
+  const task = (async () => {
+    if (previous) await previous.catch(() => {})
+    options.checkActive()
+    const query = '?sha256=' + hash
+    const match = await options.send('/api/report/source/match' + query, 'GET')
+    options.checkActive()
+    if (!match.sourceId) return stageOriginal(options)
+    if (!await options.confirmRepeat(options.name)) {
+      const error = Error('已跳过重复 PDF。')
+      error.duplicateSkipped = true
+      throw error
+    }
+    options.checkActive()
+    const saved = await options.send('/api/report/source/reuse' + query + '&id=' + match.sourceId, 'POST')
+    if (!saved.sourceId) throw Error('原件已移除，请重新导入。')
+    try {
+      options.checkActive()
+    } catch (error) {
+      await options.send('/api/report/source?id=' + saved.sourceId, 'DELETE')
+      throw error
+    }
+    return { id: saved.sourceId, name: options.name, mimeType: pdfType, hasThumbnail: Boolean(saved.hasThumbnail) }
+  })()
+  uploads.set(hash, task)
+  try { return await task } finally { if (uploads.get(hash) === task) uploads.delete(hash) }
+}
+
+async function stageOriginal({ name, type, original, send, thumbnail, checkActive }) {
   checkActive()
   const document = type === pdfType ? await openPdf(original) : null
   const pages = document?.getPageCount() || 0

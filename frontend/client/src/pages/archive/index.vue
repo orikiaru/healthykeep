@@ -11,6 +11,7 @@ import { createAnalysisHistory } from '../../services/analysis-history.js'
 
 const archive = ref(null)
 const selectedIndex = ref(0)
+const sourcesById = computed(() => Object.fromEntries((archive.value?.reports || []).flatMap(report => (report.sources || []).map(source => [source.id, source]))))
 const selectedReport = computed(() => archive.value?.reports[selectedIndex.value] || null)
 const detail = ref(null)
 const detailError = ref('')
@@ -258,11 +259,7 @@ function printReport() { window.print() }
           <button class="client-quiet" @click="openPage('/pages/history/index')">查看历史记录{{ historyCount ? '（' + historyCount + '）' : '' }}</button>
           <button class="client-quiet" @click="openPage('/pages/import/index?mode=pending')">核对未确认表单{{ pendingCount ? '（' + pendingCount + '）' : '' }}</button>
         </view>
-        <MetricReport v-if="archive" :member="archive.member" :selected-report="selectedReport" :detail="detail" :detail-error="detailError" @retry="loadDetail" @trend="openTrend" />
-        <view v-if="selectedReport?.sources?.length" class="subpanel">
-          <view class="section-title">报告原件</view>
-          <button v-for="source in selectedReport.sources" :key="source.id" class="client-quiet" @click="previewSource(source)">{{ source.name }} · 查看原件</button>
-        </view>
+        <MetricReport v-if="archive" :key="selectedReport?.id" :member="archive.member" :selected-report="selectedReport" :sources-by-id="sourcesById" :detail="detail" :detail-error="detailError" @retry="loadDetail" @trend="openTrend" @preview="previewSource" />
         <view v-else-if="loading" class="subpanel">正在读取体检档案…</view>
         <view v-if="archive && archive.reports.length >= 2 && archive.providers.length" class="subpanel">
           <view class="section-title">最近两次体检摘要</view>

@@ -77,6 +77,8 @@ int32_t HealthServer::Init()
 	Register("POST", "/api/reports", CreateReport);
 	Register("PUT", "/api/reports", UpdateReport);
 	Register("DELETE", "/api/reports", DeleteReport);
+	Register("GET", "/api/report/source/match", MatchPdf);
+	Register("POST", "/api/report/source/reuse", MatchPdf);
 	Register("POST", "/api/report/source", StageSource);
 	Register("PUT", "/api/report/source", SaveSourcePage);
 	Register("GET", "/api/report/source", ReadSource);
@@ -292,6 +294,24 @@ OI::Coro::Task HealthServer::Summarize(const OI::Http::Request& stRequest, OI::H
 		RequestError::Check(stRequest.GetJson(stSelection) == OI_OK, 400, "模型请求格式错误");
 		OI::RpcData::SummaryResult stResult;
 		const auto stStatus = co_await ModelService::Summarize(iMemberId, ProviderKey::TrustedTls(stRequest), stRequest.sPath == "/api/summary/history", stSelection, stResult);
+		Reply(stResponse, stStatus, stResult);
+	}
+	catch (const std::exception& stError)
+	{
+		ReplyError(stResponse, ServiceStatus::FromException(stError));
+	}
+}
+
+OI::Coro::Task HealthServer::MatchPdf(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
+{
+	try
+	{
+		const auto iMemberId = co_await Authenticate(stRequest, stResponse);
+		const auto* pHash = stRequest.mQuery.Get("sha256");
+		RequestError::Check(pHash && pHash->size() == 64 && pHash->find_first_not_of("0123456789abcdef") == std::string::npos, 400, "原件摘要无效");
+		OI::RpcData::SourceUploadResult stResult;
+		const auto iReuseSourceId = stRequest.sMethod == "POST" ? ReadId(stRequest, "来源") : 0;
+		const auto stStatus = co_await SourceStore::MatchPdf(iMemberId, *pHash, iReuseSourceId, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)

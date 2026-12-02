@@ -88,6 +88,7 @@ rpcdata ReportSource json {
     2 [json mimeType] string sMimeType;
     3 [json hasThumbnail] bool bHasThumbnail;
     4 [json metricCount] uint32_t iMetricCount;
+    5 [json fileId] uint64_t iFileId;
 }
 rpcdata SourceUploadResult json {
     0 [json sourceId] uint64_t iSourceId;

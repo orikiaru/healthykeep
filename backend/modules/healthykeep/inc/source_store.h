@@ -15,6 +15,7 @@ struct SourceFile
 class SourceStore
 {
   public:
+	static OI::Coro::TaskResult<ServiceStatus> MatchPdf(uint64_t iMemberId, std::string sHash, uint64_t iReuseSourceId, OI::RpcData::SourceUploadResult& stResult);
 	static OI::Coro::TaskResult<ServiceStatus> Stage(uint64_t iMemberId, std::string sName, std::string sMimeType, std::string sBytes, uint32_t iPageCount, OI::RpcData::SourceUploadResult& stResult);
 	static OI::Coro::Task SavePage(uint64_t iMemberId, uint64_t iSourceId, uint32_t iPage, std::string sBytes, OI::RpcData::SourcePageResult& stResult);
 	static OI::Coro::TaskResult<ServiceStatus> Read(uint64_t iMemberId, uint64_t iSourceId, bool bThumbnail, SourceFile& stResult);

@@ -354,6 +354,33 @@ async function verifyReportSources(owner, other, manager) {
   assert.equal((await fileApi(owner,'GET','?id=' + bookId + '&page=2')).status,404);
   assert.equal(testSql('SELECT COUNT(*) FROM source_pages WHERE source_id=' + bookId), '0', 'deleted source must not leave pages');
   await fileApi(owner,'DELETE','?id=' + originalBook.sourceId);
+  const hash = createHash('sha256').update(samplePdf(73)).digest('hex');
+  const match = '/match?sha256=' + hash;
+  assert.equal((await fileApi('', 'GET', match)).status,401);
+  assert.equal((await fileApi(owner,'GET','/match?sha256=invalid')).status,400);
+  const matchedPdf = await upload('别名.pdf','application/pdf',samplePdf(73));
+  const reuse = '/reuse?sha256=' + hash + '&id=' + matchedPdf.sourceId;
+  assert.equal((await (await fileApi(owner,'GET',match)).json()).sourceId,matchedPdf.sourceId);
+  for (const stranger of [manager, other]) {
+    assert.equal((await (await fileApi(stranger,'GET',match)).json()).sourceId,0);
+    assert.equal((await fileApi(stranger,'POST',reuse)).status,404);
+  }
+  const removed = await (await fileApi(owner,'POST',reuse)).json();
+  assert.equal((await fileApi(owner,'DELETE','?id=' + removed.sourceId)).status,200);
+  assert.equal((await fileApi(owner,'POST','/reuse?sha256=' + hash + '&id=' + removed.sourceId)).status,404);
+  const repeated = await (await fileApi(owner,'POST',reuse)).json();
+  assert.ok(repeated.sourceId > 0 && repeated.sourceId !== matchedPdf.sourceId);
+  assert.equal(testSql('SELECT COUNT(DISTINCT file_id) FROM report_sources WHERE id IN (' + [matchedPdf.sourceId,repeated.sourceId].join(',') + ')'),'1');
+  const repeatedDay = '2001-01-23';
+  await api(owner,'POST','reports',{day:repeatedDay,metrics:[
+    {...metric('1'),name:'合成甲',sourceId:matchedPdf.sourceId}, {...metric('2'),name:'合成乙',sourceId:repeated.sourceId},
+  ]});
+  const merged = (await get(owner)).reports.find(report=>report.day===repeatedDay);
+  assert.equal(merged.sources.length,2);
+  assert.ok(merged.sources[0].fileId > 0);
+  assert.equal(merged.sources[0].fileId,merged.sources[1].fileId);
+  assert.deepEqual(merged.metrics.map(m => m.sourceId).sort(),[matchedPdf.sourceId,repeated.sourceId].sort());
+  assert.equal((await fileApi(owner,'GET','?id='+repeated.sourceId+'&page=1')).status,200);
   const scopeName = '女项' + testId;
   const standard = {group: '隔离测试', name:scopeName, policy:'numeric', units:['kg'], sexScope:'female'};
   const catalog = await api(manager, 'POST', 'admin/standards', standard);

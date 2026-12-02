@@ -1,5 +1,6 @@
 <script setup>
-import { computed } from 'vue'
+import { originalFiles } from '../../services/report-files-types.js'
+import { computed, ref } from 'vue'
 import { formatChange, formatMetric, groupComparisons, reportColumns, sexLabel } from './report-model.js'
 
 defineOptions({ options: { styleIsolation: 'apply-shared' } })
@@ -7,9 +8,16 @@ const props = defineProps({
   member: { type: String, default: '' },
   selectedReport: { type: Object, default: null },
   detail: { type: Object, default: null },
+  sourcesById: { type: Object, required: true },
   detailError: { type: String, default: '' },
 })
-defineEmits(['retry', 'trend'])
+const emit = defineEmits(['retry', 'trend', 'preview'])
+const expanded = ref(false)
+const reportOriginals = computed(() => originalFiles(props.selectedReport?.sources))
+function previewMetric(metric) {
+  const source = props.sourcesById[metric.sourceId]
+  if (source) emit('preview', {...source, sourcePage: source.mimeType === 'application/pdf' ? metric.sourcePage : 0})
+}
 const sections = computed(() => groupComparisons(props.detail?.rows))
 </script>
 
@@ -26,6 +34,12 @@ const sections = computed(() => groupComparisons(props.detail?.rows))
           <text v-if="detail && detail.previousDay">对照日期 {{ detail.previousDay }}</text>
         </template>
       </view>
+    </view>
+    <view v-if="reportOriginals.length" class="report-files">
+      <button class="trend-link" @click="expanded = !expanded">{{ expanded ? '▾' : '▸' }} 本次报告的导入原件（{{ reportOriginals.length }} 份）</button>
+      <template v-if="expanded">
+        <button v-for="file in reportOriginals" :key="file.id" class="trend-link" @click="$emit('preview', file)">{{ file.name }} · 查看原件</button>
+      </template>
     </view>
     <view v-if="!selectedReport">还没有体检记录。</view>
     <template v-else-if="!detail">
@@ -54,8 +68,14 @@ const sections = computed(() => groupComparisons(props.detail?.rows))
               <text>{{ row.name }}</text>
               <text v-if="row.current && row.current.name && row.current.name !== row.name" class="original-label">{{ row.current.name }}</text>
             </view>
-            <text class="metric-cell" :class="{ flagged: row.flag }">{{ formatMetric(row.current) }}<text v-if="row.flag"> {{ row.flag }}</text></text>
-            <text class="metric-cell">{{ formatMetric(row.previous) }}</text>
+            <view class="metric-cell">
+              <text :class="{ flagged: row.flag }">{{ formatMetric(row.current) }}<text v-if="row.flag"> {{ row.flag }}</text></text>
+              <button v-if="row.current && sourcesById[row.current.sourceId]" class="trend-link" @click="previewMetric(row.current)">查看本次{{ row.current.sourcePage ? '第 ' + row.current.sourcePage + ' 页' : '原件' }}</button>
+            </view>
+            <view class="metric-cell">
+              <text>{{ formatMetric(row.previous) }}</text>
+              <button v-if="row.previous && sourcesById[row.previous.sourceId]" class="trend-link" @click="previewMetric(row.previous)">查看上次{{ row.previous.sourcePage ? '第 ' + row.previous.sourcePage + ' 页' : '原件' }}</button>
+            </view>
             <view class="metric-cell">
               <text>{{ formatChange(row) }}</text>
               <button v-if="row.current || row.previous" class="trend-link" @click="$emit('trend', row)">历史趋势</button>

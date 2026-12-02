@@ -1,4 +1,5 @@
 <script setup>
+import { originalFiles } from "../../client/src/services/report-files-types.js";
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
 import {
   saveRemembered,
@@ -136,6 +137,7 @@ const sexLabels = { unknown: "未填写", male: "男", female: "女" };
 function reportSex(value) {
   return value === "male" || value === "female" ? value : "unknown";
 }
+const reportOriginals = computed(() => originalFiles(selectedReport.value?.sources));
 const selectedReport = computed(() => reports.value.find(item => String(item.id) === selected.value));
 const selectedSex = computed(() => reportSex(selectedReport.value?.sex));
 const archiveSources = computed(() => new Map(reports.value.flatMap(report =>
@@ -1264,9 +1266,9 @@ function printReport() {
             >
           </div>
         </div>
-        <details v-if="selectedReport?.sources?.length" class="report-files">
-          <summary>本次报告的导入原件（{{ selectedReport.sources.length }} 份）</summary>
-          <button v-for="source in selectedReport.sources" :key="source.id" type="button" class="quiet"
+        <details v-if="reportOriginals.length" class="report-files">
+          <summary>本次报告的导入原件（{{ reportOriginals.length }} 份）</summary>
+          <button v-for="source in reportOriginals" :key="source.id" type="button" class="quiet"
             @click="viewingSource = source">{{ source.name }} · 查看与下载</button>
         </details>
         <div v-if="!selected">还没有体检记录。</div>

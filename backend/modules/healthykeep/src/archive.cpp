@@ -94,7 +94,7 @@ OI::Coro::TaskResult<int32_t> ArchiveMgr::Transaction(OI::Db::Batch stBatch, std
 OI::Coro::TaskResult<std::vector<OI::RpcData::ArchivedReport>> ArchiveMgr::History(uint64_t iMemberId)
 {
 	std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId)};
-	auto stResult = co_await Query("SELECT r.id,r.day,r.revision,r.sex,m.report_id,m.pos,m.code,m.name,m.value,m.unit,m.`reference`,m.parsed,m.source_id,m.source_page,s.file_name,f.mime_type,f.has_thumbnail "
+	auto stResult = co_await Query("SELECT r.id,r.day,r.revision,r.sex,m.report_id,m.pos,m.code,m.name,m.value,m.unit,m.`reference`,m.parsed,m.source_id,m.source_page,s.file_id,s.file_name,f.mime_type,f.has_thumbnail "
 	                               "FROM reports r JOIN report_metrics m ON m.report_id=r.id LEFT JOIN report_sources s ON s.id=m.source_id AND s.member=r.member "
 	                               "LEFT JOIN source_files f ON f.id=s.file_id AND f.member=r.member WHERE r.member=? ORDER BY r.day DESC,m.pos",
 	    std::move(vParameters));
@@ -125,6 +125,7 @@ OI::Coro::TaskResult<std::vector<OI::RpcData::ArchivedReport>> ArchiveMgr::Histo
 				OI::RpcData::ReportSourceRow stLink;
 				OI::RpcData::SourceFileRow stFile;
 				RequestError::Check(stLink.FromDbMap(stRow.mCells) && stFile.FromDbMap(stRow.mCells), 503, "来源数据错误");
+				stSource.iFileId = stLink.iFileId;
 				stSource.sName = std::move(stLink.sFileName);
 				stSource.sMimeType = std::move(stFile.sMimeType);
 				stSource.bHasThumbnail = stFile.bHasThumbnail;

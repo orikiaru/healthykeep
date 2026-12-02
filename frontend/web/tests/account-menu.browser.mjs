@@ -30,6 +30,7 @@ async function mockAccountApi(page, member, admin) {
     "GET /api/standards": { standards: [] },
     "DELETE /api/auth/token": {},
   };
+  responses["GET /api/report/source/match"] = {sourceId:0};
   if (admin) responses["GET /api/admin/accounts"] = { accounts: [] };
   await page.route("**/api/**", async route => {
     const request = route.request();
@@ -289,8 +290,8 @@ describe("工作台账号菜单", () => {
       const pdfDocument = await PDFDocument.create(); pdfDocument.addPage([72,72]); pdfDocument.addPage([72,72]);
       const body = Buffer.from(await pdfDocument.save());
       const metric = {code:"weight",name:"体重",value:"60",unit:"kg",sourceId:43};
-      const source = {id:43,name:"血常规原件.pdf",mimeType:"application/pdf"};
-      const report = {id:1,day:"2023-11-26",metrics:[metric],sources:[source]};
+      const source = {id:43,fileId:4,name:"血常规原件.pdf",mimeType:"application/pdf"};
+      const report = {id:1,day:"2023-11-26",metrics:[metric],sources:[source,{...source,id:44}]};
       await mockAccountApi(page, "member", false);
       await page.route("**/api/archive", route => route.fulfill({json:{member:"member",reports:[report],providers:[]}}));
       await page.route("**/api/report?*", route => route.fulfill({json:{day:report.day,rows:[{name:metric.name,current:metric,delta:null}]}}));
@@ -310,6 +311,7 @@ describe("工作台账号菜单", () => {
       await page.getByLabel("账号", {exact:true}).fill("member");
       await page.getByLabel("密码", {exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
+      await page.getByText("本次报告的导入原件（1 份）",{exact:true}).waitFor();
       await page.getByRole("button",{name:"查看本次原件"}).click();
       await page.getByText("该指标未记录来源页码",{exact:true}).waitFor();
       await page.getByRole("button",{name:"重试"}).click();

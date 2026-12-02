@@ -180,7 +180,7 @@ export async function thumbnail(file) {
 }
 
 export async function preview(source) {
-  const path = source.path || await downloadSource(source.id)
+  const path = source.path || await downloadSource(source.id, source.sourcePage)
   if ((source.type || source.mimeType) === 'application/pdf') {
     await call(uni.openDocument, { filePath: path, fileType: 'pdf', showMenu: false })
   } else {

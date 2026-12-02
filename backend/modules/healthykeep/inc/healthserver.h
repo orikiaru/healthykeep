@@ -37,6 +37,7 @@ class HealthServer : public OI::Http::ServerManager
 	static OI::Coro::Task SuggestStandard(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task ImportDraft(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::TaskResult<uint64_t> Authenticate(const OI::Http::Request& stRequest, OI::Http::Response& stResponse, bool* pIsAdmin = nullptr);
+	static OI::Coro::Task MatchPdf(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task StageSource(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static OI::Coro::Task SaveSourcePage(const OI::Http::Request& stRequest, OI::Http::Response& stResponse);
 	static uint32_t ReadPageNumber(const std::string& sNumber);

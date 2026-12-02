@@ -81,6 +81,7 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
     files.set('scan.png', photo); files.set('CT.png', photo)
     await page.route('**/api/**', async route => {
       const req = route.request(), url = new URL(req.url()), path = url.pathname
+      if (path === '/api/report/source/match') return route.fulfill({json:{sourceId:0}})
       const json = value => route.fulfill({ json: value })
       if (path === '/api/auth/token') return json({ token: 'local-synthetic-import' })
       if (path === '/api/archive') return json({ member: '虚构成员', admin: false, reports: [], providers: ['GPT'], documentProviders: ['GPT'], importConcurrency: 2 })

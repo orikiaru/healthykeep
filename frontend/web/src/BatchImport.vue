@@ -90,6 +90,7 @@ onBeforeUnmount(() => { active = false; rows.forEach(row => row.controller?.abor
       <button v-if="!started" type="button" class="quiet" @click="rows.splice(index, 1); agreed = false; selectionError = ''">移除</button>
       <p v-if="row.state === 'ready' || row.state === 'queued'">等待开始</p>
       <p v-else-if="row.state === 'checking'" role="status">正在检查待确认表单…</p>
+      <p v-else-if="row.state === 'skipped'">已跳过重复 PDF</p>
       <p v-else-if="row.state === 'resolved'">已处理</p>
       <p v-else-if="row.state === 'preparing'" role="status">正在准备文件…</p>
       <p v-else-if="row.state === 'uploading'" role="status">正在上传原件…</p>

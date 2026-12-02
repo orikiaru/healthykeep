@@ -1,3 +1,4 @@
+import { sourceReadPath } from './report-files-types.js'
 import { basicRequestTimeout, deviceOrigin, isBasicRequest } from './origin.mjs'
 import { readToken, writeToken, removeToken } from './credentials.js'
 // #ifdef H5
@@ -107,9 +108,9 @@ async function rejectResponse(path, sentToken, response) {
   throw failure
 }
 
-export async function downloadSource(id) {
+export async function downloadSource(id, page) {
   await restoreSession()
-  const path = '/api/report/source?id=' + encodeURIComponent(id)
+  const path = sourceReadPath(id, page)
   const url = apiOrigin() + path
   const sentToken = token
   const response = await new Promise((resolve, reject) => uni.downloadFile({

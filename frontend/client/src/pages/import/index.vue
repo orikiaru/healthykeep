@@ -36,6 +36,7 @@ const ready = computed(() => rows.value.some(row => row.state === 'ready'))
 const activeRows = computed(() => rows.value.some(row => row.active || row.state === 'queued'))
 const remainingSlots = computed(() => maxReportFiles - rows.value.length)
 const states = {
+  skipped: '已跳过重复 PDF',
   ready: '待开始', queued: '排队中', checking: '正在检查已有表单…', preparing: '正在准备文件…', uploading: '正在保存原件…',
   waiting: '等待可用识别名额…', recognizing: '正在识别并核对结果…', done: '识别完成，待核对', resolved: '已处理', failed: '识别失败', cancelled: '已取消排队',
 }

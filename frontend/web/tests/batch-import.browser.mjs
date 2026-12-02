@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -29,6 +30,7 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
   const drafts = new Map();
   try {
     await page.route("**/api/**", async route => {
+      if (new URL(route.request().url()).pathname === "/api/report/source/match") return route.fulfill({json:{sourceId:0}});
       const req = route.request(), u = new URL(req.url()), path = u.pathname;
       if (path === "/api/auth/token") return route.fulfill({json:{token:"fixture",admin:false}});
       if (path === "/api/archive") return route.fulfill({json:{member:"fixture",admin:false,reports:[],providers:["DeepSeek"],documentProviders:["DeepSeek"]}});
@@ -168,6 +170,7 @@ test("未配置 PDF 线路仍可在本机核对整批原件", async () => {
   const writes = [];
   try {
     await page.route("**/api/**", route => {
+      if (new URL(route.request().url()).pathname === "/api/report/source/match") return route.fulfill({json:{sourceId:0}});
       const request = route.request(), path = new URL(request.url()).pathname;
       if (path === "/api/auth/token") return route.fulfill({json:{token:"fixture",admin:false}});
       if (request.method() !== "GET") writes.push(path);
@@ -210,6 +213,7 @@ test("照片和 PDF 混合排队，三个名额自动补齐，离开后停止排
   let running = 0, peak = 0;
   try {
     await page.route("**/api/**", async route => {
+      if (new URL(route.request().url()).pathname === "/api/report/source/match") return route.fulfill({json:{sourceId:0}});
       const req=route.request(), path=new URL(req.url()).pathname;
       if (path === "/api/auth/token") return route.fulfill({json:{token:"fixture",admin:false}});
       if (path === "/api/archive") return route.fulfill({json:{member:"fixture",admin:false,reports:[],providers:["DeepSeek"],documentProviders:["DeepSeek"],importConcurrency:3}});
@@ -274,6 +278,7 @@ test("流中断后先恢复草稿，删除一份后保留另一份", async () =>
   let recognitionCalls=0, pendingChecks=0, deletions=[];
   try {
     await page.route("**/api/**", async route => {
+      if (new URL(route.request().url()).pathname === "/api/report/source/match") return route.fulfill({json:{sourceId:0}});
       const req=route.request(), u=new URL(req.url()), path=u.pathname;
       if(path==="/api/auth/token") return route.fulfill({json:{token:"fixture",admin:false}});
       if(path==="/api/archive") return route.fulfill({json:{member:"fixture",reports:[],providers:["DeepSeek"],documentProviders:["DeepSeek"]}});
@@ -314,6 +319,7 @@ test("分页上传失败清理暂存且同批其他文件继续", async () => {
   const page = await browser.newPage(), deleted = [], recognized = [], pageWrites = [];
   try {
     await page.route("**/api/**", route => {
+      if (new URL(route.request().url()).pathname === "/api/report/source/match") return route.fulfill({json:{sourceId:0}});
       const req = route.request(), u = new URL(req.url()), path = u.pathname;
       if (path === "/api/auth/token") return route.fulfill({json:{token:"fixture"}});
       if (path === "/api/archive") return route.fulfill({json:{member:"fixture",reports:[],providers:["GPT"],documentProviders:["GPT"],importConcurrency:1}});
@@ -340,3 +346,62 @@ test("分页上传失败清理暂存且同批其他文件继续", async () => {
     assert.deepEqual(deleted,[71]); assert.deepEqual(recognized,[72]); assert.deepEqual(pageWrites,[71,72,72]);
   } finally { await page.close(); await browser.close(); await server.close(); }
 });
+
+test("同一 PDF 可跳过或再次导入，复用时不用上传原件和分页", async () => {
+  const document = await PDFDocument.create()
+  document.addPage()
+  const bytes = Buffer.from(await document.save())
+  const hash = createHash("sha256").update(bytes).digest("hex")
+  const server = await preview({root:fileURLToPath(new URL("../", import.meta.url)), configFile:false, logLevel:"error", preview:{host:"127.0.0.1",port:0}})
+  const {chromium} = require("playwright")
+  const browser = await chromium.launch({channel:process.env.HK_BROWSER_CHANNEL || undefined})
+  const page = await browser.newPage()
+  let prompts = 0, reuses = 0, recognitions = 0
+  const writes = []
+  try {
+    await page.route("**/api/**", route => {
+      const req = route.request(), url = new URL(req.url())
+      switch (url.pathname) {
+        case "/api/auth/token": return route.fulfill({json:{token:"fixture",admin:false}})
+        case "/api/archive": return route.fulfill({json:{member:"fixture",reports:[],providers:["GPT"],documentProviders:["GPT"]}})
+        case "/api/import/pending": return route.fulfill({json:{sources:[]}})
+        case "/api/analysis/history": return route.fulfill({json:{entries:[]}})
+        case "/api/report/source/match":
+          assert.equal(url.searchParams.get("sha256"),hash)
+          return route.fulfill({json:{sourceId:10,hasThumbnail:false}})
+        case "/api/report/source/reuse":
+          assert.equal(url.searchParams.get("id"),"10")
+          assert.equal(req.method(),"POST")
+          assert.equal(url.searchParams.get("sha256"),hash)
+          assert.equal(req.postDataBuffer(),null)
+          reuses++
+          return route.fulfill({json:{sourceId:11,hasThumbnail:false}})
+        case "/api/import/draft":
+          assert.equal(url.searchParams.get("id"),"11")
+          recognitions++
+          return route.fulfill({json:{attempts:2,day:"2025-01-01",metrics:[{name:"合成指标",value:"1"}]}})
+        default: writes.push(url.pathname); return route.fulfill({status:404,body:"Unexpected request"})
+      }
+    })
+    page.on("dialog", async dialog => {
+      assert.match(dialog.message(),/相同 PDF/)
+      if (++prompts === 1) await dialog.dismiss()
+      else await dialog.accept()
+    })
+    await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/desktop.html')
+    await page.getByLabel("账号",{exact:true}).fill("fixture")
+    await page.getByLabel("密码",{exact:true}).fill("password")
+    await page.getByRole("button",{name:"登录",exact:true}).click()
+    await page.getByRole("button",{name:"照片 / PDF 识别录入"}).click()
+    await page.locator('#importer input[type=file]').setInputFiles(["a.pdf","别名.pdf"].map(name=>({name,mimeType:"application/pdf",buffer:bytes})))
+    await page.getByLabel(/同意将所选文件发送给/).check()
+    await page.getByRole("button",{name:"开始批量识别"}).click()
+    await page.getByText("已跳过重复 PDF",{exact:true}).waitFor()
+    await page.getByText("识别完成，待确认",{exact:true}).waitFor()
+    assert.deepEqual([prompts,reuses,recognitions],[2,1,1])
+    assert.deepEqual(writes,[])
+  } finally {
+    await browser.close()
+    await server.httpServer.close()
+  }
+})

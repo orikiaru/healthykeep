@@ -57,7 +57,7 @@ test('微信没有返回存储回调时可手动登录，迟到的旧令牌不�
   } } }
   const dependencies = { '../common/vendor.js':vendor, './origin.js':load('origin', {}) }
   const credentials = load('credentials', dependencies)
-  const modules = {...dependencies, './credentials.js':credentials}
+  const modules = {...dependencies, './credentials.js':credentials, './report-files-types.js':load('report-files-types', dependencies)}
   const session = load('session', modules)
   const timeoutRead = credentials.readToken()
   const restoring = session.restoreSession()

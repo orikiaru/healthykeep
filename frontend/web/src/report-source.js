@@ -98,6 +98,7 @@ export async function makeThumbnail(file, signal, readerPath) {
 export function storeReportSource(api, file, signal, checkSession = () => {}) {
   return uploadReportSource({
     name: file.name, type: file.type, original: file,
+    confirmRepeat: name => window.confirm(name + " 的相同 PDF 原件已保存。是否复用原件再次导入？"),
     checkActive() { signal.throwIfAborted(); checkSession(); },
     send(path, method, body, contentType) {
       return api(path, { method, body, headers: contentType ? {"Content-Type": contentType} : {},

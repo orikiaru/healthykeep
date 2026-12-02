@@ -55,6 +55,11 @@ test('默认入口使用共享页面，指标分析须同意，历史详情按�
     { id: 17, day: '2024-05-02', revision: 4, visibilityVersion: 8, sex: 'unknown', sources: [], metrics: [metric('5')] },
     { id: 16, day: '2024-05-01', revision: 1, sex: 'unknown', sources: [], metrics: [metric('3')] },
   ]
+  reports[0].sources = [10,11].map(id => ({id,fileId:4,name:'模拟原件.pdf',mimeType:'application/pdf'}))
+  reports[1].sources = [{id:12,fileId:5,name:'上次原件.pdf',mimeType:'application/pdf'}]
+  Object.assign(reports[0].metrics[0],{sourceId:11,sourcePage:4})
+  Object.assign(reports[1].metrics[0],{sourceId:12,sourcePage:2})
+  const sourceReads = []
   const row = { section: '模拟检查', name: '模拟指标', current: reports[0].metrics[0], previous: reports[1].metrics[0], delta: '+2', note: '升高' }
   const history = [{ id: 71, title: '模拟分析标题', createdAt: 1700000000, scope: 'metric', provider: 'GPT', throughDay: reports[0].day }]
   const requests = [], errors = []
@@ -65,6 +70,11 @@ test('默认入口使用共享页面，指标分析须同意，历史详情按�
       const path = url.pathname
       const key = req.method() + ' ' + path
       requests.push({ key, id:url.searchParams.get('id'), token: req.headers().authorization, body: req.postData() })
+      if (key === 'GET /api/report/source') {
+        assert.equal(req.headers().authorization,'Bearer synthetic-local-session')
+        sourceReads.push([url.searchParams.get('id'),url.searchParams.get('page')])
+        return route.fulfill({contentType:'application/pdf',body:'%PDF-1.4 fixture'})
+      }
       if (key === 'DELETE /api/analysis/history') {
         assert.equal(url.searchParams.get('id'), '71')
         assert.equal(history.length, 1)
@@ -104,6 +114,14 @@ test('默认入口使用共享页面，指标分析须同意，历史详情按�
     await page.locator('input:not([type=password])').first().fill('演示账号')
     await page.locator('input[type=password]').fill('fixture-password')
     await click('登录')
+    await page.getByText(/本次报告的导入原件（1 份）/).click()
+    await page.getByText('模拟原件.pdf · 查看原件',{exact:true}).waitFor()
+    for (const label of ['查看本次第 4 页','查看上次第 2 页']) {
+      const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/report/source')
+      await click(label)
+      await response
+    }
+    assert.deepEqual(sourceReads,[['11','4'],['12','2']])
     await click('查看历史摘要')
     await page.getByText('旧摘要内容',{exact:true}).waitFor()
     assert.equal(requests.filter(r => r.key === 'POST /api/summary').length,0)

@@ -1,6 +1,6 @@
 import { uploadReportSource } from './source-upload.js'
 import { request } from './session.js'
-import { acceptsReport, maxReportBytes, maxReportFiles } from './report-files-types.js'
+import { sourceReadPath, acceptsReport, maxReportBytes, maxReportFiles } from './report-files-types.js'
 export { maxReportFiles } from './report-files-types.js'
 // #ifdef H5
 import * as files from './report-files-web.js'
@@ -33,6 +33,10 @@ export function prepareReportFile(file, { imaging = false } = {}) {
 export async function uploadOriginal(file, alive = () => true) {
   return uploadReportSource({
     name: file.name, type: file.type, original: await files.bytes(file),
+    confirmRepeat: name => new Promise((resolve, reject) => uni.showModal({
+      title: '已导入相同 PDF', content: name + ' 的原件已保存。是否复用原件再次导入？',
+      confirmText: '再次导入', cancelText: '跳过', success: result => resolve(result.confirm), fail: reject,
+    })),
     checkActive() { if (!alive()) throw Error('已取消来源上传。') },
     send(path, method, body, contentType) {
       return request(path, body, method, { headers: contentType ? { 'Content-Type': contentType } : {} })
@@ -48,5 +52,5 @@ export async function recognizeFile({ source, prepared, provider, onProgress }) 
 }
 
 export function previewReportFile(source) {
-  return files.preview(source, () => request('/api/report/source?id=' + encodeURIComponent(source.id), undefined, 'GET', { responseType: 'arraybuffer' }))
+  return files.preview(source, () => request(sourceReadPath(source.id, source.sourcePage), undefined, 'GET', { responseType: 'arraybuffer' }))
 }

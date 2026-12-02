@@ -19,3 +19,18 @@ export function acceptsReport(kind, mime) {
 export function isImagingPhoto(file) {
   return file.type.startsWith('image/') && /(?:^|[^a-z0-9])(?:ct|mri)(?:[^a-z0-9]|$)|核磁|磁共振/i.test(file.name)
 }
+
+export function originalFiles(sources = []) {
+  const seen = new Set()
+  return sources.filter(source => {
+    if (!source.fileId) return true
+    if (seen.has(source.fileId)) return false
+    seen.add(source.fileId)
+    return true
+  })
+}
+
+export function sourceReadPath(id, page = 0) {
+  const path = '/api/report/source?id=' + encodeURIComponent(id)
+  return Number.isSafeInteger(page) && page > 0 ? path + '&page=' + page : path
+}

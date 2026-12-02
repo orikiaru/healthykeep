@@ -108,6 +108,46 @@ OI::Coro::Task SourceStore::PurgeExpired()
 	}
 }
 
+OI::Coro::TaskResult<ServiceStatus> SourceStore::MatchPdf(uint64_t iMemberId, std::string sHash, uint64_t iReuseSourceId, OI::RpcData::SourceUploadResult& stResult)
+{
+	try
+	{
+		const std::string sMatch = " FROM source_files f JOIN report_sources s ON s.member=f.member AND s.file_id=f.id "
+		                           "WHERE f.member=? AND f.sha256=? AND f.mime_type='application/pdf' "
+		                           "AND (s.expires_at=0 OR s.expires_at>UNIX_TIMESTAMP()) "
+		                           "AND NOT EXISTS (SELECT 1 FROM source_page_uploads u WHERE u.source_id=s.id) ";
+		auto& stArchive = ArchiveMgr::Instance();
+		if (iReuseSourceId)
+		{
+			OI::Db::Batch stBatch;
+			LockMember(stBatch, iMemberId);
+			stBatch.AddExpectAffected(1, "INSERT INTO report_sources(member,file_id,file_name,expires_at) SELECT s.member,s.file_id,s.file_name,UNIX_TIMESTAMP()+86400" + sMatch + "AND s.id=?", {iMemberId, sHash, iReuseSourceId});
+			// The new draft can be deleted independently of the matched source.
+			stBatch.Add("INSERT INTO source_pages(source_id,member,page_number,document) SELECT LAST_INSERT_ID(),member,page_number,document FROM source_pages WHERE member=? AND source_id=?", {iMemberId, iReuseSourceId});
+			stBatch.Add("SELECT has_thumbnail FROM source_files WHERE member=? AND sha256=?", {iMemberId, sHash});
+			std::vector<OI::Db::Result> vResults;
+			co_await stArchive.Transaction(std::move(stBatch), vResults, 404, "原件已移除，请重新选择 PDF");
+			stResult.iSourceId = vResults.at(1).iInsertId;
+			stResult.bHasThumbnail = vResults.back().vRows.at(0).at("has_thumbnail").as_uint64() != 0;
+		}
+		else
+		{
+			std::vector<OI::Db::Parameter> vParameters{iMemberId, sHash};
+			const auto stRows = co_await stArchive.Query("SELECT s.id,f.has_thumbnail" + sMatch + "ORDER BY s.id LIMIT 1", std::move(vParameters));
+			if (!stRows.vRows.empty())
+			{
+				stResult.iSourceId = stRows.vRows.front().at("id").as_uint64();
+				stResult.bHasThumbnail = stRows.vRows.front().at("has_thumbnail").as_uint64() != 0;
+			}
+		}
+		co_return ServiceStatus{};
+	}
+	catch (const std::exception& stError)
+	{
+		co_return ServiceStatus::FromException(stError);
+	}
+}
+
 OI::Db::Batch SourceStore::BuildStage(uint64_t iMemberId, const std::string& sName, const std::string& sMimeType, const std::string& sBytes)
 {
 	SourceFileRow stFile;
