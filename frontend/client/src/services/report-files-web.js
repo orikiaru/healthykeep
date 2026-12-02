@@ -1,12 +1,13 @@
 import { checkedSourceFile, makeThumbnail } from '../../../web/src/report-source.js'
 import { prepareReportFile } from '../../../web/src/report-compression.js'
 import { readFile } from '../../../web/src/file-reader.js'
+import { imageTypes, pdfType, reportTypes } from './report-files-types.js'
 
-export async function choose(kind) {
+export async function choose(kind, remaining) {
   const input = document.createElement('input')
   input.type = 'file'
-  input.multiple = kind === 'pdf'
-  input.accept = kind === 'pdf' ? 'application/pdf,.pdf' : 'image/jpeg,image/png,image/webp'
+  input.multiple = remaining > 1
+  input.accept = kind === 'pdf' ? pdfType + ',.pdf' : (kind === 'image' ? imageTypes : reportTypes).join(',')
   const selected = await new Promise(resolve => {
     input.onchange = () => resolve(Array.from(input.files || []))
     input.oncancel = () => resolve([])

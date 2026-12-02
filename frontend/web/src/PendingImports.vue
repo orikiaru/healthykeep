@@ -37,7 +37,7 @@ onBeforeUnmount(() => { controller.abort(); detailRequest?.abort(); clearInterva
 <template>
   <section class="pending-imports">
     <button type="button" class="quiet back" @click="emit('back')">← 返回档案</button>
-    <h1>待确认的 PDF 表单</h1>
+    <h1>待确认表单</h1>
     <p v-if="listError" role="alert">{{ listError }} <button type="button" class="quiet" @click="refresh">重新读取</button></p>
     <p v-if="detailError" role="alert">{{ detailError }}</p>
     <p v-if="!loaded && !listError" role="status">正在读取表单…</p>

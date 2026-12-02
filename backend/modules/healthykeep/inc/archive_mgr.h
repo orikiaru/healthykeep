@@ -22,7 +22,6 @@ class ArchiveMgr
   public:
 	static ArchiveMgr& Instance();
 	void Init();
-	OI::Coro::Task ValidateDraftSource(uint64_t iMember, uint64_t iSource);
 	OI::Coro::Task SavePendingImport(uint64_t iMember, uint64_t iSource, const OI::RpcData::ImportResult& stDraft);
 	OI::Coro::TaskResult<ServiceStatus> PendingImports(uint64_t iMember, OI::RpcData::PendingImportList& stResult);
 	OI::Coro::TaskResult<ServiceStatus> ReadPendingImport(uint64_t iMember, uint64_t iSource, OI::RpcData::ImportResult& stResult);

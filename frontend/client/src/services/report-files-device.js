@@ -1,14 +1,13 @@
 import { downloadSource } from './session.js'
 import { compressPdfBytes } from '../../../web/src/report-compression.js'
 import { scannedCover } from './pdf-cover.js'
+import { fileMimeType, imageTypes, maxReportBytes as maxBytes, pdfType } from './report-files-types.js'
 // #ifdef APP-PLUS
-import { chooseAppPdfs } from './report-files-app.js'
+import { chooseAppDocuments } from './report-files-app.js'
 // #endif
 
 const targetBytes = 100 * 1024
-const maxBytes = 8 * 1024 * 1024
 let serial = 0
-const types = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }
 export const review = null
 
 function call(fn, options) {
@@ -19,26 +18,28 @@ function appFile(path) {
   return new Promise((resolve, reject) => plus.io.resolveLocalFileSystemURL(path, entry => entry.file(resolve, reject), reject))
 }
 
-export async function choose(kind) {
+export async function choose(kind, remaining) {
   try {
     let items
-    if (kind === 'pdf') {
+    if (kind !== 'image') {
       // #ifdef MP-WEIXIN
-      items = (await call(wx.chooseMessageFile, { count: 10, type: 'file', extension: ['pdf'] })).tempFiles
+      const options = kind === 'pdf' ? { type: 'file', extension: ['pdf'] } : { type: 'all' }
+      items = (await call(wx.chooseMessageFile, { ...options, count: remaining })).tempFiles
       // #endif
       // #ifdef APP-PLUS
-      items = await chooseAppPdfs()
+      items = await chooseAppDocuments(kind, remaining)
       // #endif
     } else {
-      items = (await call(uni.chooseImage, { count: 1, sizeType: ['original'], sourceType: ['album', 'camera'] })).tempFiles
+      items = (await call(uni.chooseImage, { count: Math.min(remaining, 9), sizeType: ['original'], sourceType: ['album', 'camera'] })).tempFiles
     }
     return Promise.all(items.map(async item => {
       const path = item.path || item.tempFilePath
       const name = item.name || path.split('/').pop()
-      let type = types[name.split('.').pop().toLowerCase()]
-      if (kind !== 'pdf') {
+      let type = item.mimeType || fileMimeType(name) || fileMimeType(path)
+      if (kind === 'image' || item.type === 'image' || imageTypes.includes(type)) {
         const info = await call(uni.getImageInfo, { src: path })
-        type = types[String(info.type || '').toLowerCase()] || type
+        if (info.type) type = fileMimeType(info.type)
+        if (type === pdfType) type = ''
       }
       let size = item.size
       // #ifdef APP-PLUS

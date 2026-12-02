@@ -1,4 +1,6 @@
 import { request } from './session.js'
+import { acceptsReport, maxReportBytes, maxReportFiles } from './report-files-types.js'
+export { maxReportFiles } from './report-files-types.js'
 // #ifdef H5
 import * as files from './report-files-web.js'
 // #endif
@@ -6,16 +8,16 @@ import * as files from './report-files-web.js'
 import * as files from './report-files-device.js'
 // #endif
 
-const maxBytes = 8 * 1024 * 1024
-
 export const supportsTextReview = typeof files.review === 'function'
 export const readReportText = (file, progress = () => {}) => files.review(file, progress)
 
-export async function chooseReportFiles(kind) {
-  const selected = await files.choose(kind)
+export async function chooseReportFiles(kind, remaining = maxReportFiles) {
+  if (!Number.isInteger(remaining) || remaining < 1 || remaining > maxReportFiles) throw Error('每批最多添加 ' + maxReportFiles + ' 份文件。')
+  const selected = await files.choose(kind, remaining)
+  if (selected.length > remaining) throw Error('本批还可添加 ' + remaining + ' 份文件，请重新选择。')
   for (const file of selected) {
-    if (!Number.isSafeInteger(file.size) || file.size < 1 || file.size > maxBytes) throw Error('单份文件须有内容且不超过 8 MiB。')
-    if (kind === 'pdf' ? file.type !== 'application/pdf' : !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    if (!Number.isSafeInteger(file.size) || file.size < 1 || file.size > maxReportBytes) throw Error('单份文件须有内容且不超过 8 MiB。')
+    if (!acceptsReport(kind, file.type)) {
       throw Error('请选择 PDF 或 JPEG、PNG、WebP 照片。')
     }
   }
@@ -47,13 +49,10 @@ export async function uploadOriginal(file) {
   return source
 }
 
-export async function recognizeFile({ file, source, prepared, provider, onProgress }) {
-  let path = '/api/import/draft?provider=' + encodeURIComponent(provider) + '&consent=true'
-  let body = prepared.body
-  if (file.type === 'application/pdf') path += '&id=' + source.id
-  else if (!body) body = await files.bytes(file)
+export async function recognizeFile({ source, prepared, provider, onProgress }) {
+  const path = '/api/import/draft?provider=' + encodeURIComponent(provider) + '&consent=true&id=' + encodeURIComponent(source.id)
   const options = { headers: { 'Content-Type': prepared.type }, timeout: 600000, onProgress }
-  return request(path, body || undefined, 'POST', options)
+  return request(path, prepared.body || undefined, 'POST', options)
 }
 
 export function previewReportFile(source) {

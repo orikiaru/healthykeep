@@ -185,8 +185,7 @@ async function verifyReportSources(owner, other, manager) {
     assert.equal(response.status, 200, 'upload source');
     return response.json();
   }
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXKkAAAAASUVORK5CYII=', 'base64');
-  const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5/ooooA//2Q==', 'base64');
+  const png = fixturePng, jpeg = fixtureJpeg;
   const pdf = samplePdf();
   const file = await upload('来源.png', 'image/png', png);
   const original = '?id=' + file.sourceId;
@@ -334,12 +333,56 @@ async function sendDocument(data, mime, consent = true) {
     method: 'POST', headers:{Authorization:'Bearer ' + bob, 'Content-Type':mime}, body:data,
   });
 }
+const fixturePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXKkAAAAASUVORK5CYII=', 'base64');
+const fixtureJpeg = Buffer.from('/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5/ooooA//2Q==', 'base64');
 const nativeCalls = [];
 let nativePdf;
 const parallelPdf = samplePdf(7);
 const parallelFileData = 'data:application/pdf;base64,' + parallelPdf.toString('base64');
 let parallelCalls = 0, releaseImports;
 const importGate = new Promise(resolve => { releaseImports = resolve; });
+let photoInputs;
+async function verifyPhotoDrafts() {
+  const {session} = await newMember('photobatch');
+  const {session: other} = await newMember('photoneighbor');
+  const auth = {Authorization:'Bearer ' + session.token};
+  const ids = [];
+  for (const name of ['fixture-original.png', 'fixture-copy.png']) {
+    const response = await fetch(base + '/api/report/source?name=' + name, {method:'POST',
+      headers:{...auth,'Content-Type':'image/png'}, body:fixturePng});
+    assert.equal(response.status,200);
+    ids.push((await response.json()).sourceId);
+  }
+  const recognize = (id, mime, body, token = session.token) => fetch(base + '/api/import/draft?provider=GPT&consent=true&id=' + id,
+    {method:'POST', headers:{Authorization:'Bearer ' + token,'Content-Type':mime}, body});
+  photoInputs = [];
+  try {
+    assert.equal((await recognize(ids[0],'image/png',undefined,other.token)).status,404);
+    assert.equal((await recognize(ids[0],'application/pdf',parallelPdf)).status,415);
+    assert.deepEqual(photoInputs,[]);
+    for (const [index, id] of ids.entries()) {
+      const response = index === 0 ? await recognize(id,'image/png') : await recognize(id,'image/jpeg',fixtureJpeg);
+      assert.equal(response.status,200);
+      const draft = await response.json();
+      assert.equal(draft.attempts,2);
+      const pending = await api(session.token,'GET','import/pending?id=' + id);
+      assert.equal(pending.metrics[0].sourcePage,1);
+      await api(other.token,'GET','import/pending?id=' + id,undefined,404);
+    }
+    const original = 'data:image/png;base64,' + fixturePng.toString('base64');
+    const copy = 'data:image/jpeg;base64,' + fixtureJpeg.toString('base64');
+    assert.deepEqual(photoInputs,[original,original,copy,copy]);
+    const pending = await api(session.token,'GET','import/pending');
+    assert.deepEqual(pending.sources.map(row=>[row.id,row.mimeType]).sort(),ids.map(id=>[id,'image/png']).sort());
+    await api(session.token,'POST','reports',{day:'2020-01-02',metrics:[{...metric('62'),sourceId:ids[1],sourcePage:1}],confirmDraftIds:[ids[1]]});
+    const stored = await fetch(base + '/api/report/source?id=' + ids[1],{headers:auth});
+    assert.equal(stored.headers.get('content-type'),'image/png');
+    assert.deepEqual(Buffer.from(await stored.arrayBuffer()),fixturePng);
+    await api(other.token,'DELETE','import/pending',{sourceIds:[ids[0]]},404);
+    await api(session.token,'DELETE','import/pending',{sourceIds:[ids[0]]});
+    assert.deepEqual((await api(session.token,'GET','import/pending')).sources,[]);
+  } finally { photoInputs = undefined; }
+}
 async function verifyParallelImports() {
   const {session} = await newMember('parallel');
   const headers = {Authorization:'Bearer ' + session.token,'Content-Type':'application/pdf'};
@@ -413,6 +456,12 @@ const relay=http.createServer(async(req,res)=>{
   const importing = reviewing || instruction === prompts.transcription;
   assert.ok(importing || [prompts.standardMatching,prompts.summary,prompts.trend].includes(instruction));
   const payload = request.messages[1].content;
+  if (photoInputs && importing && Array.isArray(payload)) {
+    photoInputs.push(payload.find(part => part.type === 'image_url')?.image_url.url);
+    const content = JSON.stringify({day:'2020-01-02',sex:'unknown',metrics:[metric('62')]});
+    res.setHeader('Content-Type','application/json');
+    return res.end(JSON.stringify({choices:[{message:{content}}]}));
+  }
   if (importing && Array.isArray(payload) && payload.some(part => part.file?.file_data === parallelFileData)) {
     ++parallelCalls;
     await importGate;
@@ -507,6 +556,7 @@ const relay=http.createServer(async(req,res)=>{
 await new Promise(resolve=>relay.listen(Number(process.env.TEST_RELAY_PORT||18400),'127.0.0.1',resolve));
 try {
   await verifyParallelImports();
+  await verifyPhotoDrafts();
   const selector={provider:'DeepSeek',consent:true};
   const draft=await api(alice,'POST','import/draft',{...selector,text:'合成报告'});
   assert.equal(draft.attempts,3);

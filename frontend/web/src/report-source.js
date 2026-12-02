@@ -1,12 +1,12 @@
-export const sourceFileTypes = "image/jpeg,image/png,image/webp,application/pdf";
-const maxSourceBytes = 8 * 1024 * 1024;
+import { fileMimeType, maxReportBytes, reportTypes } from "../../client/src/services/report-files-types.js";
+
+export const sourceFileTypes = reportTypes.join(",");
 
 export function checkedSourceFile(file) {
   if (!file?.size) throw Error("请选择有内容的照片或 PDF。");
-  if (file.size > maxSourceBytes) throw Error("来源原件超过 8 MiB，请缩小后选择。");
-  const extensions = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", pdf: "application/pdf" };
-  const mime = file.type || extensions[file.name.split(".").pop().toLowerCase()];
-  if (!sourceFileTypes.split(",").includes(mime)) throw Error("请选择 JPEG、PNG、WebP 照片或 PDF。");
+  if (file.size > maxReportBytes) throw Error("来源原件超过 8 MiB，请缩小后选择。");
+  const mime = file.type || fileMimeType(file.name);
+  if (!reportTypes.includes(mime)) throw Error("请选择 JPEG、PNG、WebP 照片或 PDF。");
   return file.type ? file : new File([file], file.name, { type: mime, lastModified: file.lastModified });
 }
 
@@ -94,7 +94,7 @@ export async function makeThumbnail(file, signal, readerPath) {
   }
 }
 
-export async function storePdfSource(api, file, signal) {
+export async function storeReportSource(api, file, signal) {
   const saved = await api("/api/report/source?name=" + encodeURIComponent(file.name), {
     method: "POST", headers: {"Content-Type": file.type}, body: file, signal,
   });

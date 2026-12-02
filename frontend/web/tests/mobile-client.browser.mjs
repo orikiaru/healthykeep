@@ -41,6 +41,18 @@ test('默认入口使用共享页面，指标分析须同意，历史详情按�
     const click = label => page.getByText(label, { exact: true }).last().click()
     await page.goto(origin)
     await click('进入体检档案')
+    await page.locator('input[type=password]').waitFor()
+    await page.goto(origin + '/#/pages/login/index?expired=1')
+    await page.getByText('登录已过期，请重新登录。', {exact:true}).waitFor()
+    for (const width of [320, 390]) {
+      await page.setViewportSize({width, height:844})
+      assert.ok(await page.locator('.auth-panel').evaluate(panel => {
+        const card = panel.getBoundingClientRect()
+        const fields = Array.from(panel.querySelectorAll('.auth-title, input, uni-button, .auth-error'), item => item.getBoundingClientRect())
+        return card.width > 240 && card.right <= innerWidth && fields.length >= 6 && fields.every(field =>
+          field.left >= card.left && field.right <= card.right && field.top > card.top && field.bottom < card.bottom)
+      }), '登录卡片应包住所有输入框和操作按钮')
+    }
     await page.locator('input:not([type=password])').first().fill('演示账号')
     await page.locator('input[type=password]').fill('fixture-password')
     await click('登录')

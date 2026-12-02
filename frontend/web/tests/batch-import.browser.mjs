@@ -93,7 +93,7 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
     await page.locator("dialog.source-viewer").waitFor({state:"detached"});
     assert.equal(await panel.locator(".batch-row").count(),2);
     assert.equal(uploads.length,0);
-    await panel.getByLabel(/同意将所选 PDF 发送给/).check();
+    await panel.getByLabel(/同意将所选文件发送给/).check();
     await panel.getByRole("button",{name:"开始批量识别"}).click();
     const a = panel.locator('.batch-row').filter({hasText:"a.pdf"}), b = panel.locator('.batch-row').filter({hasText:"b.pdf"});
     await a.getByText("正在等待可用识别名额…").waitFor();
@@ -187,7 +187,7 @@ test("未配置 PDF 线路仍可在本机核对整批原件", async () => {
   } finally { await page.close(); await browser.close(); await server.close(); }
 });
 
-test("三份 PDF 同时识别，空位自动补齐，离开后停止排队", async () => {
+test("照片和 PDF 混合排队，三个名额自动补齐，离开后停止排队", async () => {
   const { chromium } = require("playwright");
   const server = await preview({root:fileURLToPath(new URL("../", import.meta.url)),configFile:false,logLevel:"error",preview:{host:"127.0.0.1",port:0}});
   const browser = await chromium.launch({channel:process.env.HK_BROWSER_CHANNEL || undefined});
@@ -221,8 +221,16 @@ test("三份 PDF 同时识别，空位自动补齐，离开后停止排队", asy
     await page.getByRole("button",{name:"登录",exact:true}).click(); await page.getByRole("button",{name:"照片 / PDF 识别录入"}).click();
     const pdf = await PDFDocument.create(); pdf.addPage();
     const bytes = Buffer.from(await pdf.save());
-    await page.locator('#importer input[type=file]').setInputFiles(Array.from({length:5},(_,i)=>({name:`${i+1}.pdf`,mimeType:"application/pdf",buffer:bytes})));
-    const panel=page.locator('.batch-import'); await panel.getByLabel(/同意将所选 PDF 发送给/).check();
+    const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXKkAAAAASUVORK5CYII=', 'base64');
+    await page.locator('#importer input[type=file]').setInputFiles({name:'1.png',mimeType:'image/png',buffer:photo});
+    await page.getByLabel('文件用途').selectOption('imaging');
+    await page.getByLabel('追加照片或 PDF').setInputFiles({name:'2.pdf',mimeType:'application/pdf',buffer:bytes});
+    assert.equal(await page.locator('.batch-row').first().getByRole('checkbox').isChecked(), true);
+    await page.locator('.batch-import input[type=file]').setInputFiles([
+      {name:'3.png',mimeType:'image/png',buffer:photo}, {name:'4.pdf',mimeType:'application/pdf',buffer:bytes},
+      {name:'5.pdf',mimeType:'application/pdf',buffer:bytes},
+    ]);
+    const panel=page.locator('.batch-import'); await panel.getByLabel(/同意将所选文件发送给/).check();
     const started = id => page.waitForRequest(req => new URL(req.url()).pathname === "/api/import/draft" && new URL(req.url()).searchParams.get("id") === String(id));
     const first = Promise.all([1,2,3].map(started));
     await panel.getByRole("button",{name:"开始批量识别"}).click();
@@ -268,7 +276,7 @@ test("流中断后先恢复草稿，删除一份后保留另一份", async () =>
     const pdf=await PDFDocument.create(); pdf.addPage(); const bytes=Buffer.from(await pdf.save());
     await page.locator('#importer input[type=file]').setInputFiles(["a.pdf","b.pdf"].map(name=>({name,mimeType:"application/pdf",buffer:bytes})));
     const panel=page.locator('.batch-import'), a=panel.locator('.batch-row').filter({hasText:"a.pdf"}), b=panel.locator('.batch-row').filter({hasText:"b.pdf"});
-    await panel.getByLabel(/同意将所选 PDF 发送给/).check(); await panel.getByRole("button",{name:"开始批量识别"}).click();
+    await panel.getByLabel(/同意将所选文件发送给/).check(); await panel.getByRole("button",{name:"开始批量识别"}).click();
     await a.getByText("流中断",{exact:false}).waitFor(); await b.getByText("识别完成，待确认").waitFor();
     await b.getByRole("button",{name:"核对表单"}).click(); await page.locator('#editor').getByRole("button",{name:"取消",exact:true}).click();
     await a.getByRole("button",{name:"重试此文件"}).click(); await a.getByText("识别完成，待确认").waitFor();

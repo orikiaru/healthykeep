@@ -312,7 +312,7 @@ describe("工作台账号菜单", () => {
       await page.getByRole("button",{name:"核对表单"}).click();
       assert.equal(await page.getByLabel("指标来源").inputValue(),"43");
       await page.goBack();
-      await page.getByRole("heading",{name:"待确认的 PDF 表单"}).waitFor();
+      await page.getByRole("heading",{name:"待确认表单"}).waitFor();
       await page.getByRole("button",{name:"核对表单"}).click();
       await page.getByRole("button",{name:"返回待确认表单"}).click();
       await page.getByRole("button",{name:"核对表单"}).click();
@@ -514,7 +514,7 @@ describe("工作台账号菜单", () => {
       await page.getByRole("button",{name:"查看历史记录（23）",exact:true}).waitFor();
       assert.deepEqual(calls,[null],"档案只应请求历史首页，不预取其余页");
       await page.getByRole("button",{name:"核对未确认表单（2）",exact:true}).click();
-      await page.getByRole("heading",{name:"待确认的 PDF 表单"}).waitFor();
+      await page.getByRole("heading",{name:"待确认表单"}).waitFor();
       await page.getByText("第一份待确认.pdf").waitFor();
       await page.getByText("第二份待确认.pdf").waitFor();
       await page.getByRole("button",{name:"← 返回档案"}).click();

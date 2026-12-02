@@ -47,7 +47,7 @@ async function save() {
     return
   }
   const data = { day: day.value, sex: sex.value, metrics: rows }
-  if (props.draft && props.source?.mimeType === 'application/pdf') data.confirmDraftIds = [props.source.id]
+  if (props.draft && props.source?.id) data.confirmDraftIds = [props.source.id]
   let path = '/api/reports'
   if (props.report) {
     path += '?id=' + encodeURIComponent(props.report.id)

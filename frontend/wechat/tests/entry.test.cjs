@@ -21,7 +21,9 @@ test('微信工具打开编译产物，首页唯一按钮进入共享登录页',
   for (const page of pages) {
     assert.ok(generated(page + '.js').length && generated(page + '.wxml').length)
   }
-  assert.match(generated('pages/login/index.wxml'), /password/)
+  const login = generated('pages/login/index.wxml')
+  assert.match(login, /<view\b[^>]*class="[^"]*\bauth-panel\b[^"]*"[^>]*>[\s\S]*?<form\b[\s\S]*?password[\s\S]*?<\/form><\/view>/)
+  assert.doesNotMatch(login, /<form\b[^>]*class="[^"]*\bauth-panel\b/)
   assert.match(generated('pages/archive/index.wxml'), /手动录入/)
   assert.doesNotMatch(generated('pages/archive/index.wxml'), /完整档案工具/)
   assert.equal(config.setting.urlCheck, true)

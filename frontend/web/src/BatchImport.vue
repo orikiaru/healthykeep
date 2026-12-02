@@ -2,81 +2,66 @@
 import { reactive, ref, onBeforeUnmount } from "vue";
 import RecognitionProgress from "./RecognitionProgress.vue";
 import { prepareReportFile } from "./report-compression.js";
-import { storePdfSource } from "./report-source.js";
+import { checkedSourceFile, sourceFileTypes, storeReportSource } from "./report-source.js";
+import { queueRow, recognizeRow, runAvailable } from "../../client/src/pages/import/import-queue.js";
+import { maxReportFiles } from "../../client/src/services/report-files-types.js";
 
-const agreed = ref(false), started = ref(false);
 const props = defineProps({ files: Array, provider: String, providers: Array, providerLabel: Function, api: Function, concurrency: Number });
-const selectedProvider = ref(props.providers.includes(props.provider) ? props.provider : props.providers[0]);
 const emit = defineEmits(["resume", "back", "preview"]);
-const rows = reactive(props.files.map(file => ({ file, source: null, draft: null, state: "ready", progress: null, error: "", controller: null })));
+const agreed = ref(false), started = ref(false), selectionError = ref("");
+const selectedProvider = ref(props.providers.includes(props.provider) ? props.provider : props.providers[0]);
+let nextKey = 0;
 let active = true;
-async function run(row) {
-  if (row.controller) return;
-  const controller = new AbortController();
-  row.controller = controller;
-  row.error = "";
-  row.progress = null;
+const rows = reactive(props.files.map(({ file, imaging }) => queueRow(file, ++nextKey, imaging)));
+
+function append(event) {
+  if (started.value) return;
+  const picked = Array.from(event.target.files);
+  event.target.value = "";
+  if (!picked.length) return;
   try {
-    if (row.attempted && row.source) {
-      row.state = "checking";
-      try {
-        const draft = await props.api("/api/import/pending?id=" + row.source.id, {signal: controller.signal});
-        controller.signal.throwIfAborted();
-        if (!draft.metrics?.length) throw Error("待确认表单没有指标。");
-        row.draft = draft; row.state = "done"; return;
-      } catch (error) {
-        if (error.status !== 404) throw error;
-      }
-    }
-    row.state = "preparing";
-    const prepared = await prepareReportFile(row.file, {signal: controller.signal});
-    controller.signal.throwIfAborted();
-    row.uploadSize = prepared.size;
-    if (!row.source) {
-      row.state = "uploading";
-      row.source = await storePdfSource(props.api, row.file, controller.signal);
-      controller.signal.throwIfAborted();
-    }
-    const query = new URLSearchParams({provider: selectedProvider.value, consent: "true", id: String(row.source.id)});
-    let draft;
-    while (true) {
-      controller.signal.throwIfAborted();
-      row.state = "recognizing";
-      row.attempted = true;
-      try {
-        draft = await props.api("/api/import/draft?" + query, {
-          method: "POST", headers: {"Content-Type": row.file.type, Accept: "text/event-stream"}, body: prepared === row.file ? undefined : prepared, signal: controller.signal,
-        }, state => {
-          if (active && !controller.signal.aborted) row.progress = {...state, received: performance.now()};
-        });
-        break;
-      } catch (error) {
-        if (!error.importRetrySeconds) throw error;
-        row.state = "waiting";
-        await new Promise(resolve => setTimeout(resolve, error.importRetrySeconds * 1000));
-      }
-    }
-    if (!draft.metrics?.length) throw Error("文件中未识别到指标，可返回手动录入。");
-    if (!controller.signal.aborted) { row.draft = draft; row.state = "done"; }
+    if (rows.length + picked.length > maxReportFiles) throw Error("每批最多添加 " + maxReportFiles + " 份文件。");
+    const files = picked.map(checkedSourceFile);
+    rows.push(...files.map(file => queueRow(file, ++nextKey)));
+    agreed.value = false;
+    selectionError.value = "";
+  } catch (error) { selectionError.value = error.message; }
+}
+async function run(row) {
+  const controller = new AbortController();
+  const signal = controller.signal;
+  row.controller = controller;
+  try {
+    await recognizeRow(row, {
+      provider: selectedProvider.value,
+      alive: () => active && !signal.aborted && row.state !== "resolved",
+      pending: id => props.api("/api/import/pending?id=" + id, {signal}),
+      prepare: (file, options) => prepareReportFile(file, {signal, preserveDetail: options.imaging}),
+      upload: file => storeReportSource(props.api, file, signal),
+      recognize: ({ file, source, prepared, provider, onProgress }) => {
+        const query = new URLSearchParams({ provider, consent: "true", id: String(source.id) });
+        return props.api("/api/import/draft?" + query, {
+          method: "POST", headers: {"Content-Type": prepared.type, Accept: "text/event-stream"},
+          body: file === prepared ? undefined : prepared, signal,
+        }, state => onProgress({...state, received: performance.now()}));
+      },
+      wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    });
   } catch (error) {
-    if (!controller.signal.aborted) { row.error = error.message; row.state = "failed"; }
+    if (!signal.aborted) { row.error = error.message; row.state = "failed"; }
   } finally {
-    if (row.controller === controller) row.controller = null;
+    row.controller = null;
+    row.active = false;
     pump();
   }
 }
 function pump() {
-  if (!active) return;
-  let available = props.concurrency - rows.filter(row => row.controller).length;
-  for (const row of rows) {
-    if (available <= 0) break;
-    if (row.state === "queued") { available--; void run(row); }
-  }
+  if (active && agreed.value) runAvailable(rows, props.concurrency, run);
 }
 function start() {
-  if (!agreed.value || !props.providers.includes(selectedProvider.value)) return;
+  if (started.value || !agreed.value || !props.providers.includes(selectedProvider.value)) return;
   started.value = true;
-  rows.filter(row => row.state === "ready").forEach(row => { row.state = "queued"; });
+  rows.forEach(row => { if (row.state === "ready") row.state = "queued"; });
   pump();
 }
 function resolve(id) {
@@ -89,16 +74,20 @@ onBeforeUnmount(() => { active = false; rows.forEach(row => row.controller?.abor
 </script>
 <template>
   <section class="batch-import">
-    <p>最多同时处理 {{ concurrency }} 份 PDF，其余文件排队等待。每份单独保存原件，常规报告尽量压缩至 100 KB 后识别。返回档案后，服务端已接收的识别会继续，排队的文件需要重新选择。</p>
+    <p>已选 {{ rows.length }} / {{ maxReportFiles }} 份，最多同时识别 {{ concurrency }} 份。每份照片或 PDF 单独保存原件，核对后录入。离开后可从待确认表单继续核对，尚未提交的文件需要重新选择。</p>
+    <label v-if="!started">追加照片或 PDF<input type="file" :accept="sourceFileTypes" multiple :disabled="rows.length >= maxReportFiles" @change="append" /></label>
+    <p v-if="selectionError" role="alert">{{ selectionError }}</p>
     <template v-if="providers.length">
       <label>识别模型<select v-model="selectedProvider" :disabled="started" @change="agreed = false"><option v-for="name in providers" :key="name" :value="name">{{ providerLabel(name) }}</option></select></label>
-      <label><input v-model="agreed" type="checkbox" :disabled="started" />同意将所选 PDF 发送给 {{ providerLabel(selectedProvider) }}</label>
+      <label><input v-model="agreed" type="checkbox" :disabled="started" />同意将所选文件发送给 {{ providerLabel(selectedProvider) }}</label>
     </template>
-    <p v-else role="status">当前可在本机查看原件。配置支持 PDF 的模型线路后即可识别。</p>
+    <p v-else role="status">当前可在本机查看原件。配置支持文件的模型线路后即可识别。</p>
     <button type="button" :disabled="!providers.length || !agreed || !rows.some(row => row.state === 'ready')" @click="start">开始批量识别</button>
-    <div v-for="(row, index) in rows" :key="index" class="batch-row">
-      <strong>{{ row.file.name }}</strong> · 原件 {{ (row.file.size / 1024).toFixed(1) }} KB <template v-if="row.uploadSize"> · 发送 {{ (row.uploadSize / 1024).toFixed(1) }} KB</template>
+    <div v-for="(row, index) in rows" :key="row.key" class="batch-row">
+      <strong>{{ row.file.name }}</strong> · 原件 {{ (row.file.size / 1024).toFixed(1) }} KB <template v-if="row.sendSize"> · 发送 {{ (row.sendSize / 1024).toFixed(1) }} KB</template>
+      <label v-if="row.file.type.startsWith('image/')"><input v-model="row.imaging" type="checkbox" :disabled="started" @change="agreed = false" />CT / 核磁影像，保留原图</label>
       <button type="button" class="quiet" @click="emit('preview', row.file)">查看原件</button>
+      <button v-if="!started" type="button" class="quiet" @click="rows.splice(index, 1); agreed = false; selectionError = ''">移除</button>
       <p v-if="row.state === 'ready' || row.state === 'queued'">等待开始</p>
       <p v-else-if="row.state === 'checking'" role="status">正在检查待确认表单…</p>
       <p v-else-if="row.state === 'resolved'">已处理</p>

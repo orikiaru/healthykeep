@@ -163,6 +163,22 @@ OI::Coro::TaskResult<ServiceStatus> SourceStore::Read(uint64_t iMemberId, uint64
 	}
 }
 
+OI::Coro::Task SourceStore::ReadForImport(uint64_t iMemberId, uint64_t iSourceId, bool bIncludeOriginal, SourceFile& stResult)
+{
+	std::string sSql = bIncludeOriginal ? "SELECT f.mime_type,f.original" : "SELECT f.mime_type";
+	sSql += " FROM report_sources s JOIN source_files f ON f.id=s.file_id AND f.member=s.member WHERE s.member=? AND s.id=? AND s.expires_at>UNIX_TIMESTAMP()";
+	std::vector<OI::Db::Parameter> vParameters{iMemberId, iSourceId};
+	auto stRows = co_await ArchiveMgr::Instance().Query(std::move(sSql), std::move(vParameters));
+	RequestError::Check(!stRows.vRows.empty(), 404, "待识别原件不存在");
+	SourceFileRow stFile;
+	RequestError::Check(stFile.FromDbMap(stRows.vRows.front().mCells), 503, "来源文件数据错误");
+	stResult.sMimeType = std::move(stFile.sMimeType);
+	if (bIncludeOriginal)
+	{
+		stResult.sBytes.assign(stFile.stOriginal.Data(), stFile.stOriginal.Size());
+	}
+}
+
 OI::Coro::TaskResult<ServiceStatus> SourceStore::Discard(uint64_t iMemberId, uint64_t iSourceId, OI::RpcData::SourceDeleteResult& stResult)
 {
 	try

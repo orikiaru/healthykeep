@@ -478,25 +478,20 @@ OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI:
 			stSelection.bConsent = pConsent && *pConsent == "true";
 			sMime = stRequest.sContentType;
 		}
-		const uint64_t iDraftSource = stRequest.mQuery.Get("id") ? ReadId(stRequest, "PDF 原件") : 0;
+		const uint64_t iDraftSource = stRequest.mQuery.Get("id") ? ReadId(stRequest, "报告原件") : 0;
 		auto pPermit = std::make_shared<ImportPermit>(iMemberId, iDraftSource, stResponse);
+		SourceFile stOriginal;
 		if (iDraftSource)
 		{
 			RequestError::Check(stSelection.bConsent, 400, "请确认发送识别请求");
-			co_await ArchiveMgr::Instance().ValidateDraftSource(iMemberId, iDraftSource);
-		}
-		std::string sStoredPdf;
-		if (iDraftSource && sMime == "application/pdf" && stRequest.sBody.empty())
-		{
-			SourceFile stFile;
-			const auto stRead = co_await SourceStore::Read(iMemberId, iDraftSource, false, stFile);
-			RequestError::Check(stRead.iCode == 0, stRead.iCode, stRead.sErrMsg);
-			sStoredPdf = std::move(stFile.sBytes);
+			co_await SourceStore::ReadForImport(iMemberId, iDraftSource, !sMime.empty() && stRequest.sBody.empty(), stOriginal);
+			const bool bImageCopy = !stRequest.sBody.empty() && stOriginal.sMimeType.starts_with("image/") && sMime.starts_with("image/");
+			RequestError::Check(sMime.empty() || sMime == stOriginal.sMimeType || bImageCopy, 415, "识别副本与原件类型不匹配");
 		}
 		const auto* pAccept = stRequest.GetHeader("Accept");
 		if (pAccept && *pAccept == "text/event-stream")
 		{
-			std::string sFile = std::move(sStoredPdf);
+			std::string sFile = std::move(stOriginal.sBytes);
 			if (!sMime.empty() && sFile.empty())
 			{
 				sFile = stRequest.sBody;
@@ -528,7 +523,8 @@ OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI:
 		}
 		else
 		{
-			stStatus = co_await ModelService::ImportDocument(iMemberId, bTls, stSelection, sMime, sStoredPdf.empty() ? stRequest.sBody : sStoredPdf, stResult);
+			const auto& sFile = stOriginal.sBytes.empty() ? stRequest.sBody : stOriginal.sBytes;
+			stStatus = co_await ModelService::ImportDocument(iMemberId, bTls, stSelection, sMime, sFile, stResult);
 		}
 		if (!stStatus.iCode && iDraftSource)
 		{

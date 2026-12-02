@@ -2,21 +2,23 @@
   <view>
     <BrandHeader />
     <view class="client-main">
-      <form v-if="!checking" class="auth-panel" @submit="submit">
-        <text class="auth-title">{{ registering ? '注册账号' : '登录家庭档案' }}</text>
-        <label><text class="auth-label">账号</text><input v-model="username" class="auth-input" maxlength="80" /></label>
-        <label><text class="auth-label">密码</text><input v-model="password" class="auth-input" password maxlength="128" confirm-type="done" @confirm="submit" /></label>
-        <text v-if="registering" class="auth-note">注册后须等待管理员审核通过。</text>
-        <picker v-else :range="memoryOptions" range-key="label" :value="memoryIndex" @change="changeMemory">
-          <view class="memory"><text>本机登录偏好</text><text>{{ memoryOptions[memoryIndex].label }} ⌄</text></view>
-        </picker>
-        <view class="auth-actions">
-          <button class="client-primary" form-type="submit" :disabled="busy">{{ registering ? '提交注册' : '登录' }}</button>
-          <button class="client-quiet" :disabled="busy" @click="switchMode">{{ registering ? '返回登录' : '注册账号' }}</button>
-        </view>
-        <text v-if="message" class="auth-error">{{ message }}</text>
-      </form>
-      <view v-else class="auth-panel">正在检查登录状态…</view>
+      <view class="auth-panel">
+        <view v-if="checking">正在检查登录状态…</view>
+        <form v-else class="login-form" @submit="submit">
+          <text class="auth-title">{{ registering ? '注册账号' : '登录家庭档案' }}</text>
+          <label class="login-field"><text class="auth-label">账号</text><input v-model="username" class="auth-input" maxlength="80" /></label>
+          <label class="login-field"><text class="auth-label">密码</text><input v-model="password" class="auth-input" password maxlength="128" confirm-type="done" @confirm="submit" /></label>
+          <text v-if="registering" class="auth-note">注册后须等待管理员审核通过。</text>
+          <picker v-else :range="memoryOptions" range-key="label" :value="memoryIndex" @change="changeMemory">
+            <view class="memory"><text>本机登录偏好</text><text>{{ memoryOptions[memoryIndex].label }} ⌄</text></view>
+          </picker>
+          <view class="auth-actions">
+            <button class="client-primary" form-type="submit" :disabled="busy">{{ registering ? '提交注册' : '登录' }}</button>
+            <button class="client-quiet" :disabled="busy" @click="switchMode">{{ registering ? '返回登录' : '注册账号' }}</button>
+          </view>
+          <text v-if="message" class="auth-error">{{ message }}</text>
+        </form>
+      </view>
     </view>
   </view>
 </template>
@@ -94,5 +96,6 @@ async function submit() {
 </script>
 
 <style scoped>
+.login-form, .login-field { display: block; width: 100%; }
 .memory { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 10px; color: #597168; }
 </style>

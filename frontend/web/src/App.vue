@@ -22,7 +22,8 @@ import MetricTrend from "./MetricTrend.vue";
 import IndicatorStandards from "./IndicatorStandards.vue";
 import SourceThumbnail from "./SourceThumbnail.vue";
 import SourceViewer from "./SourceViewer.vue";
-import { checkedSourceFile, createSourcePreviews, sourceFileTypes, storePdfSource } from "./report-source.js";
+import { checkedSourceFile, createSourcePreviews, sourceFileTypes, storeReportSource } from "./report-source.js";
+import { isImagingPhoto, maxReportFiles } from "../../client/src/services/report-files-types.js";
 const access = ref(""),
   username = ref(""),
   password = ref(""),
@@ -628,7 +629,7 @@ function resumeDraft(source, draft) {
   reportSources.value = [source];
   pendingDraftIds.value = [source.id];
   metrics.value = draft.metrics.map(row => metricRow(row, source.id));
-  status.value = "请对照 PDF 原件核对，确认保存后纳入正式报告。";
+  status.value = "请对照原件核对指标，确认保存后纳入正式报告。";
 }
 async function closeEditor() {
   const destination = batchReviewId.value ? "import" : reviewingPending.value ? "pending-imports" : "workspace";
@@ -910,18 +911,18 @@ async function prepareFile(readText = false, reviewPdf = false) {
     if (pending === c) reading.value = false;
   }
 }
-async function read(event) {
-  cancel();
+async function read(event, appendSelection = false) {
   const files = Array.from(event.target.files);
+  if (!files.length) return;
+  if (appendSelection && selectedFile.value) files.unshift(selectedFile.value);
   if (files.length > 1) {
-    selectedFile.value = null;
-    uploadFile.value = null;
-    source.value = "";
-    consent.value = false;
     try {
+      if (files.length > maxReportFiles) throw Error("每批最多添加 " + maxReportFiles + " 份文件。");
       const checked = files.map(checkedSourceFile);
-      if (checked.some(file => file.type !== "application/pdf")) throw Error("批量识别只支持 PDF，请单独选择照片。");
-      batchFiles.value = checked;
+      cancel();
+      batchFiles.value = checked.map((file, index) => ({ file, imaging: appendSelection && index === 0 ? fileKind.value === "imaging" : isImagingPhoto(file) }));
+      selectedFile.value = uploadFile.value = null;
+      source.value = "";
       consent.value = false;
       status.value = "";
     } catch (error) {
@@ -930,8 +931,9 @@ async function read(event) {
     }
     return;
   }
+  cancel();
   try {
-    const file = event.target.files[0];
+    const file = files[0];
     source.value = "";
     selectedFile.value = file ? checkedSourceFile(file) : null;
   } catch (e) {
@@ -944,12 +946,7 @@ async function read(event) {
     return;
   }
   source.value = "";
-  const name = selectedFile.value?.name || "";
-  fileKind.value =
-    selectedFile.value?.type.startsWith("image/") &&
-    /(?:^|[^a-z0-9])(?:ct|mri)(?:[^a-z0-9]|$)|核磁|磁共振/i.test(name)
-      ? "imaging"
-      : "report";
+  fileKind.value = isImagingPhoto(selectedFile.value) ? "imaging" : "report";
   await prepareFile(true);
 }
 async function recognize() {
@@ -986,9 +983,9 @@ async function recognize() {
       contentType = "application/json";
     }
     let storedSource;
-    if (original?.type === "application/pdf") {
-      status.value = "正在保存 PDF 原件…";
-      storedSource = await storePdfSource(api, original, c.signal);
+    if (original) {
+      status.value = "正在保存报告原件…";
+      storedSource = await storeReportSource(api, original, c.signal);
       c.signal.throwIfAborted();
       path += (path.includes("?") ? "&" : "?") + "id=" + storedSource.id;
       if (sendFile.value && file === original) body = undefined;
@@ -1015,7 +1012,7 @@ async function recognize() {
       day.value = draft.day || today();
     }
     if (sex.value === "unknown") sex.value = importedSex;
-    const id = storedSource?.id || (original ? registerLocalFile(original) : 0);
+    const id = storedSource?.id || 0;
     if (storedSource) {
       pendingDraftIds.value.push(id);
       reportSources.value.push(storedSource);
@@ -1427,6 +1424,7 @@ function printReport() {
           :multiple="!appendImport"
           @change="read"
       /></label>
+      <label v-if="selectedFile && !appendImport">追加照片或 PDF<input type="file" multiple :accept="sourceFileTypes" @change="read($event, true)" /></label>
       <p v-if="selectedFile">
         原文件：{{ selectedFile.name }} · {{ fileSize(selectedFile.size)
         }}<template v-if="sendFile && uploadFile"
@@ -1443,8 +1441,7 @@ function printReport() {
         <select v-model="inputMode" :disabled="reading" @change="prepareFile(!sendFile)"><option value="file">文件识别（PDF 或图片）</option><option value="text">仅发送文字</option></select>
       </label>
       <p v-if="!importProviders.length">{{ fileKind === "imaging" ? '当前没有支持影像原件的模型。' : '尚未配置识别模型。' }}</p>
-      <p v-if="selectedFile?.type === 'application/pdf'">识别后会保存 PDF 原件和待确认表单，可在下次登录时继续核对。</p>
-      <p v-else-if="selectedFile">保存报告时，指标将关联所选原件。</p>
+      <p v-if="selectedFile">每份文件保留原件和识别表单，可在下次登录时继续核对。</p>
       <button v-if="sendFile && selectedFile?.type === 'application/pdf' && !source" type="button" class="quiet"
         :disabled="reading" @click="prepareFile(true, true)">读取本机文字以核对</button>
       <label v-if="importProviders.length && (!sendFile || selectedFile?.type !== 'application/pdf' || source)">
@@ -1463,7 +1460,7 @@ function printReport() {
         class="quiet"
         @click="leaveImport"
       >
-        {{ awaitingComparison && selectedFile?.type === 'application/pdf' ? '返回，后台继续识别' : appendImport ? '取消本次识别' : '取消录入' }}
+        {{ awaitingComparison && selectedFile ? '返回，后台继续识别' : appendImport ? '取消本次识别' : '取消录入' }}
       </button>
       <RecognitionProgress v-if="awaitingComparison" :state="comparisonState" />
     </form>

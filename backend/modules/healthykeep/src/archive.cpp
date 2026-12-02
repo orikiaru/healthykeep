@@ -319,13 +319,6 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ReadAnalysis(uint64_t iMemberId,
 	co_return ServiceStatus{};
 }
 
-OI::Coro::Task ArchiveMgr::ValidateDraftSource(uint64_t iMember, uint64_t iSource)
-{
-	std::vector<OI::Db::Parameter> vParams{iMember, iSource};
-	const auto stRows = co_await Query("SELECT s.id FROM report_sources s JOIN source_files f ON f.id=s.file_id AND f.member=s.member WHERE s.member=? AND s.id=? AND s.expires_at>UNIX_TIMESTAMP() AND f.mime_type='application/pdf'", std::move(vParams));
-	RequestError::Check(!stRows.vRows.empty(), 404, "待识别 PDF 原件不存在");
-}
-
 OI::Coro::Task ArchiveMgr::SavePendingImport(uint64_t iMember, uint64_t iSource, const OI::RpcData::ImportResult& stDraft)
 {
 	OI::Http::Message stJson;

@@ -1,5 +1,7 @@
-export function queueRow(file, key) {
-  return { key, file, state: 'ready', active: false, source: null, draft: null, attempted: false,
+import { isImagingPhoto } from '../../services/report-files-types.js'
+
+export function queueRow(file, key, imaging = isImagingPhoto(file)) {
+  return { key, file, imaging, state: 'ready', active: false, source: null, draft: null, attempted: false,
     progress: null, sendSize: 0, error: '', reviewText: '', readingText: false }
 }
 
@@ -14,10 +16,10 @@ export function runAvailable(rows, maximum, run) {
   }
 }
 
-export async function recognizeRow(row, { provider, imaging, alive, pending, prepare, upload, recognize, wait }) {
+export async function recognizeRow(row, { provider, alive, pending, prepare, upload, recognize, wait }) {
   row.error = ''
   row.progress = null
-  if (row.attempted && row.source && row.file.type === 'application/pdf') {
+  if (row.attempted && row.source) {
     row.state = 'checking'
     try {
       const saved = await pending(row.source.id)
@@ -32,7 +34,7 @@ export async function recognizeRow(row, { provider, imaging, alive, pending, pre
   }
   if (!alive()) return
   row.state = 'preparing'
-  const prepared = await prepare(row.file, { imaging })
+  const prepared = await prepare(row.file, { imaging: row.imaging })
   if (!alive()) return
   row.sendSize = prepared.size
   if (!row.source) {
