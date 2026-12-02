@@ -123,12 +123,26 @@ def run(work, stack, binary):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
                     "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], check=True, stderr=subprocess.DEVNULL)
+    routes = work / "routes.json"
+    routes.write_text(json.dumps({"routes": [{"id": name, "platformUrl": f"https://localhost:{personal_port}/{name}/platform",
+        "platformModel": f"{name}-platform", "personalUrl": f"https://localhost:{personal_port}/{name}/personal",
+        "personalModel": f"{name}-personal", "documents": True} for name in ("RouteA", "RouteB")]}))
     env.update(HEALTHYKEEP_KEY_MASTER_1=secrets.token_hex(32), HEALTHYKEEP_KEY_MASTER_2=secrets.token_hex(32),
+               HEALTHYKEEP_MODEL_ROUTES=str(routes),
                TEST_MYSQL_DEFAULTS=str(client), TEST_MYSQL_SOCKET=str(mysql_socket), HEALTHYKEEP_TLS_PROXY_TOKEN=secrets.token_hex(32),
                HEALTHYKEEP_PERSONAL_CA=str(cert), TEST_TLS_KEY=str(key), NODE_EXTRA_CA_CERTS=str(cert),
                HEALTHYKEEP_PERSONAL_DEEPSEEK_FILES_URL=f"https://localhost:{personal_port}/files",
                HEALTHYKEEP_PERSONAL_DEEPSEEK_URL=f"https://localhost:{personal_port}/v1/chat/completions",
                TEST_PERSONAL_PORT=str(personal_port), HEALTHYKEEP_PERSONAL_GPT_URL=f"https://localhost:{personal_port}/v1/chat/completions")
+    configured_routes = json.loads(routes.read_text())["routes"]
+    for duplicate in ("routea", "gPt", "deepseek"):
+        invalid = work / "invalid-routes.json"
+        invalid.write_text(json.dumps({"routes": [configured_routes[0], {**configured_routes[1], "id": duplicate}]}))
+        invalid_env = {**env, "HEALTHYKEEP_MODEL_ROUTES": str(invalid)}
+        rejected = subprocess.run([binary, "--config", app_config], env=invalid_env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        if rejected.returncode == 0:
+            raise RuntimeError(f"Case-insensitive duplicate route {duplicate} was accepted")
     stack.enter_context(service("healthykeep", [binary, "--config", app_config], api_port, work, env))
     username = "admin_" + secrets.token_hex(6)
     fixture = work / "admin.json"
@@ -163,6 +177,8 @@ def run(work, stack, binary):
     check_flow("nginx HTTP and Redis expiry", proxy_port, env, fixture, ttl=True)
     sql("INSERT INTO recognition_usage(member,day,count) SELECT id,DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR),12 "
         f"FROM members WHERE name='{username}' ON DUPLICATE KEY UPDATE count=12", database)
+    sql("UPDATE model_route_usage SET count=12 WHERE member=(SELECT id FROM members "
+        f"WHERE name='{username}') AND day=DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR) AND importing=1", database)
     subprocess.run(["node", ROOT / "backend/tests/byok-flow.mjs", fixture, str(tls_port), str(proxy_port)],
                    env=env, check=True, timeout=360)
     statuses = (work / "status.log").read_text().splitlines()

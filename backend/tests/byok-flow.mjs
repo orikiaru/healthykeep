@@ -36,12 +36,24 @@ const firstOutputSeen = new Promise(resolve => { releaseFirst = resolve; });
 const pdf = Buffer.alloc(8 * 1024 * 1024, 0xa5);
 pdf.write("%PDF-1.7");
 const png = Buffer.from("89504e470d0a1a0a", "hex");
+const gptPdf = Buffer.from("%PDF-1.7\n% synthetic fixture\n%%EOF\n");
+let gptDocuments = 0;
 let releaseDraft;
 let uploadCount = 0, deleteCount = 0, pdfRounds = 0, imageRounds = 0, rejectChat = false;
 const upstream = https.createServer({
   cert: readFileSync(process.env.HEALTHYKEEP_PERSONAL_CA),
   key: readFileSync(process.env.TEST_TLS_KEY)
 }, async (req, res) => {
+  if (req.url.startsWith("/Route")) {
+    const [, route, kind] = req.url.split("/");
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const input = JSON.parse(Buffer.concat(chunks));
+    assert.equal(input.model, route + "-" + kind);
+    assert.equal(req.headers.authorization, kind === "personal" ? "Bearer " + route + "-secret" : undefined);
+    res.setHeader("Content-Type", "application/json");
+    return res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({day:"2025-01-01",sex:"unknown",metrics:[{name:"体重",value:"60",unit:"kg",reference:""}]})}}]}));
+  }
   assert.equal(req.headers.authorization, "Bearer " + plain);
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -65,6 +77,16 @@ const upstream = https.createServer({
   const input = JSON.parse(body);
   const parts = input.messages.at(-1).content;
   if (Array.isArray(parts)) {
+    if (input.model === "gpt-4.1-mini") {
+      if (parts[0].type === "file") {
+        assert.deepEqual(parts[0], {type:"file",file:{filename:"report.pdf",file_data:"data:application/pdf;base64," + gptPdf.toString("base64")}});
+      } else {
+        assert.deepEqual(parts[0], {type:"image_url",image_url:{url:"data:image/png;base64," + png.toString("base64")}});
+      }
+      ++gptDocuments;
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({day:"",sex:"unknown",metrics:[{name:"体重",value:"60",unit:"kg",reference:""}]})}}]}));
+    }
     assert.equal(input.model, "deepseek-flash");
     assert.deepEqual(input.thinking, {type:"disabled"});
     const file = parts.find(p => p.type === "file");
@@ -135,6 +157,30 @@ const upstream = https.createServer({
 });
 await new Promise(resolve => upstream.listen(Number(process.env.TEST_PERSONAL_PORT), "127.0.0.1", resolve));
 try {
+  const routeDraft = (provider, token, status = 200) => call("POST", "/api/import/draft", token, {provider, consent:true, text:"route fixture"}, status);
+  const routes = (await call("GET", "/api/archive", other)).data();
+  assert.ok(routes.providers.includes("RouteA") && routes.providers.includes("RouteB"));
+  assert.ok(routes.documentProviders.includes("RouteA") && routes.documentProviders.includes("RouteB"));
+  await routeDraft("RouteA", other);
+  await routeDraft("RouteB", other);
+  const memberId = sql("SELECT member_id FROM accounts WHERE member_id=" + Number(account.id));
+  assert.ok(memberId);
+  sql("UPDATE model_route_usage SET count=12 WHERE member=" + memberId + " AND provider='RouteA' AND importing=1");
+  await routeDraft("RouteA", other, 429);
+  await routeDraft("RouteB", other);
+  for (const route of ["RouteA", "RouteB"]) {
+    const upload = (await call("POST", keyPath + route, other)).data();
+    const routeIv = randomBytes(12);
+    const routeCipher = createCipheriv("aes-256-gcm", Buffer.from(upload.uploadKey, "hex"), routeIv);
+    routeCipher.setAAD(Buffer.from(route));
+    const encrypted = Buffer.concat([routeCipher.update(route + "-secret"), routeCipher.final()]);
+    await call("PUT", keyPath + route, other, {version:upload.version,envelope:Buffer.concat([routeIv,routeCipher.getAuthTag(),encrypted]).toString("hex")});
+    await routeDraft(route, other);
+  }
+  await call("DELETE", keyPath + "RouteA", other);
+  await routeDraft("RouteA", other, 429);
+  await routeDraft("RouteB", other);
+  await call("DELETE", keyPath + "RouteB", other);
   const http = await fetch("http://127.0.0.1:" + httpPort + path, {
     headers: {Authorization: "Bearer " + owner, "X-HealthyKeep-Tls": process.env.HEALTHYKEEP_TLS_PROXY_TOKEN}
   });
@@ -155,6 +201,17 @@ try {
   const state = (await call("GET", path, owner)).data();
   assert.equal(state.configured, true);
   assert.ok(!state.uploadKey && !JSON.stringify(state).includes(plain));
+  const gptImage = await fetch("https://localhost:" + tlsPort + "/api/import/draft?provider=GPT&consent=true", {
+    method:"POST", headers:{Authorization:"Bearer " + owner, "Content-Type":"image/png"}, body:png
+  });
+  assert.equal(gptImage.status, 200);
+  assert.equal((await gptImage.json()).attempts, 2);
+  const gptDocument = await fetch("https://localhost:" + tlsPort + "/api/import/draft?provider=GPT&consent=true", {
+    method:"POST", headers:{Authorization:"Bearer " + owner, "Content-Type":"application/pdf"}, body:gptPdf
+  });
+  assert.equal(gptDocument.status, 200);
+  assert.equal((await gptDocument.json()).attempts, 2);
+  assert.equal(gptDocuments, 4);
   const readStored = () => sql("SELECT HEX(sealed) FROM provider_keys");
   const stored = readStored();
   assert.ok(stored && stored.toLowerCase() !== input.envelope && !Buffer.from(stored, "hex").includes(plain));
@@ -266,6 +323,33 @@ try {
   await call("POST","/api/reports",returned,confirmation);
   await call("GET",pendingPath,returned,undefined,404);
   assert.ok((await call("GET","/api/archive",returned)).data().reports.find(r => r.day === confirmation.day).sources.some(s => s.id === sourceId));
+  // The next draft links the very same PDF bytes as the saved report.
+  const originalBase = "https://localhost:" + tlsPort;
+  const stageAgain = await fetch(originalBase + "/api/report/source?name=second-copy.pdf", {
+    method:"POST", headers:{Authorization:"Bearer " + returned,"Content-Type":"application/pdf"}, body:pdf
+  });
+  assert.equal(stageAgain.status,200);
+  const discardId = (await stageAgain.json()).sourceId;
+  assert.notEqual(discardId,sourceId);
+  const parsedAgain = await fetch(originalBase + "/api/import/draft?provider=DeepSeek&consent=true&id=" + discardId, {
+    method:"POST",headers:{Authorization:"Bearer " + returned,"Content-Type":"application/pdf"}
+  });
+  assert.equal(parsedAgain.status,200);
+  await parsedAgain.json();
+  const discard = (session,ids,status) => call("DELETE","/api/import/pending",session,{sourceIds:ids},status);
+  await discard("invalid-session",[discardId],401);
+  await discard(otherSession,[discardId],404);
+  await discard(returned,[],400);
+  await discard(returned,[discardId,sourceId],404);
+  await call("GET","/api/import/pending?id=" + discardId,returned);
+  assert.deepEqual((await discard(returned,[discardId],200)).data(),{deleted:true});
+  const signedInAgain = await login(credentials);
+  assert.deepEqual((await call("GET","/api/import/pending",signedInAgain)).data().sources,[]);
+  await call("GET","/api/report/source?id=" + discardId,signedInAgain,undefined,404);
+  const savedOriginal = await fetch(originalBase + "/api/report/source?id=" + sourceId, {headers:{Authorization:"Bearer " + signedInAgain}});
+  assert.equal(savedOriginal.status,200);
+  assert.deepEqual(Buffer.from(await savedOriginal.arrayBuffer()),pdf);
+  await call("POST","/api/reports",signedInAgain,{...confirmation,confirmDraftIds:[discardId]},409);
   await call("DELETE", dsPath, refreshed);
   assert.ok((await call("GET","/api/archive",refreshed)).data().documentProviders.includes("DeepSeek"));
   assert.equal((await document("image/png",png,refreshed)).status,429);

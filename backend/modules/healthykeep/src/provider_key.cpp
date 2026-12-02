@@ -135,7 +135,7 @@ OI::Coro::TaskResult<ModelRoute> ProviderKey::Resolve(uint64_t iMember, const st
 		auto vKey = co_await MemberKey(iMember, stRow.iKeyVersion);
 		stRoute.sApiKey = Crypt(vKey, sProvider, stRow.sSealed, false);
 		OPENSSL_cleanse(vKey.data(), vKey.size());
-		stRoute.sModel = sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_GPT_MODEL", "gpt-4.1-mini") : ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_MODEL", "deepseek-flash");
+		stRoute.sModel = ModelService::PersonalModel(sProvider);
 	}
 	co_return stRoute;
 }

@@ -10,8 +10,10 @@
 #include "oi_rpcdata_standardmatchfacts.h"
 #include "oi_rpcdata_chatcompletionrequest.h"
 #include "oi_rpcdata_chatcompletionresponse.h"
+#include "oi_rpcdata_compatiblemodelroutes.h"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -39,6 +41,7 @@ void ModelService::InitPrompts()
 		    500, "模型提示词配置含空项");
 	}
 	m_stPrompts = std::move(stPrompts);
+	Providers();
 }
 
 std::string ModelService::PromptText(const std::vector<std::string>& vLines)
@@ -72,6 +75,42 @@ class ModelSlot
 	std::atomic_flag& m_stBusy;
 };
 
+namespace
+{
+std::vector<OI::RpcData::CompatibleModelRoute> LoadCompatibleRoutes()
+{
+	const auto sPath = ServiceSettings::Environment("HEALTHYKEEP_MODEL_ROUTES");
+	if (sPath.empty())
+	{
+		return {};
+	}
+	std::ifstream stFile(sPath, std::ios::binary);
+	std::string sConfig{std::istreambuf_iterator<char>(stFile), std::istreambuf_iterator<char>()};
+	OI::RpcData::CompatibleModelRoutes stConfig;
+	RequestError::Check(stFile.is_open() && OI::Rpc::FromJsonText(sConfig, stConfig), 503, "模型线路配置无效");
+	std::set<std::string> vIds{"deepseek", "gpt"};
+	for (const auto& stRoute : stConfig.vRoutes)
+	{
+		auto sFoldedId = stRoute.sId;
+		std::transform(sFoldedId.begin(), sFoldedId.end(), sFoldedId.begin(), [](unsigned char iChar)
+		{
+			return static_cast<char>(std::tolower(iChar));
+		});
+		RequestError::Check(!stRoute.sId.empty() && stRoute.sId.size() <= 32 && std::all_of(stRoute.sId.begin(), stRoute.sId.end(), [](unsigned char iChar)
+		{
+			return (iChar >= 'a' && iChar <= 'z') || (iChar >= 'A' && iChar <= 'Z') || (iChar >= '0' && iChar <= '9') || iChar == '-' || iChar == '_';
+		}) && vIds.insert(sFoldedId).second && !stRoute.sPlatformModel.empty() && !stRoute.sPersonalModel.empty() && stRoute.sPlatformUrl.starts_with("https://") && stRoute.sPersonalUrl.starts_with("https://"), 503, "模型线路配置无效");
+	}
+	return stConfig.vRoutes;
+}
+
+const std::vector<OI::RpcData::CompatibleModelRoute>& CompatibleRoutes()
+{
+	static const auto vRoutes = LoadCompatibleRoutes();
+	return vRoutes;
+}
+}
+
 std::vector<std::string> ModelService::Providers()
 {
 	std::vector<std::string> vProviders{"DeepSeek"};
@@ -79,7 +118,39 @@ std::vector<std::string> ModelService::Providers()
 	{
 		vProviders.push_back("GPT");
 	}
+	for (const auto& stRoute : CompatibleRoutes())
+	{
+		vProviders.push_back(stRoute.sId);
+	}
 	return vProviders;
+}
+
+std::string ModelService::PersonalModel(const std::string& sProvider)
+{
+	for (const auto& stRoute : CompatibleRoutes())
+	{
+		if (stRoute.sId == sProvider)
+		{
+			return stRoute.sPersonalModel;
+		}
+	}
+	return sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_GPT_MODEL", "gpt-4.1-mini") : ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_MODEL", "deepseek-flash");
+}
+
+std::string ModelService::RouteUrl(const std::string& sProvider, bool bPersonal)
+{
+	for (const auto& stRoute : CompatibleRoutes())
+	{
+		if (stRoute.sId == sProvider)
+		{
+			return bPersonal ? stRoute.sPersonalUrl : stRoute.sPlatformUrl;
+		}
+	}
+	if (!bPersonal)
+	{
+		return {};
+	}
+	return sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_GPT_URL", "https://api.openai.com/v1/chat/completions") : ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_URL", "https://api.deepseek.com/v1/chat/completions");
 }
 
 static bool PlatformDeepSeekFiles()
@@ -92,13 +163,24 @@ static std::string PlatformFilesUrl()
 	return "http://127.0.0.1:" + ServiceSettings::Environment("HEALTHYKEEP_RELAY_PORT", "4000") + "/deepseek/files";
 }
 
-std::vector<std::string> ModelService::DocumentProviders(bool bPersonalDeepSeek)
+std::vector<std::string> ModelService::DocumentProviders(bool bPersonalDeepSeek, bool bPersonalGpt)
 {
 	std::vector<std::string> vResult;
 	for (const auto& sProvider : Providers())
 	{
 		const char* pSetting = sProvider == "GPT" ? "HEALTHYKEEP_GPT_DOCUMENTS" : "HEALTHYKEEP_DEEPSEEK_DOCUMENTS";
 		bool bEnabled = ServiceSettings::Environment(pSetting) == "1" || (sProvider == "DeepSeek" && PlatformDeepSeekFiles());
+		if (sProvider == "GPT" && bPersonalGpt)
+		{
+			bEnabled = true;
+		}
+		for (const auto& stRoute : CompatibleRoutes())
+		{
+			if (stRoute.sId == sProvider)
+			{
+				bEnabled = stRoute.bDocuments;
+			}
+		}
 		if (sProvider == "DeepSeek" && bPersonalDeepSeek)
 		{
 			bEnabled = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_MODEL", "deepseek-flash") == "deepseek-flash";
@@ -360,7 +442,7 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 	{
 		int iPort = std::stoi(ServiceSettings::Environment("HEALTHYKEEP_RELAY_PORT", "4000"));
 		OI::Http::Client stClient("127.0.0.1", iPort, iTimeout);
-		co_await stManager.ReserveModel(iMemberId, sDay, bImporting);
+		co_await stManager.ReserveModel(iMemberId, sDay, bImporting, stRoute.sProvider);
 		if (pPlatformFileId && pPlatformFileId->empty())
 		{
 			std::exception_ptr pFailure;
@@ -385,7 +467,7 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 			}
 			if (pFailure)
 			{
-				co_await stManager.RefundModel(iMemberId, sDay, bImporting);
+				co_await stManager.RefundModel(iMemberId, sDay, bImporting, stRoute.sProvider);
 				std::rethrow_exception(pFailure);
 			}
 		}
@@ -393,12 +475,22 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 		{
 			pProgress->Attach(pSink);
 		}
-		stResponse = co_await stClient.Send(stRequest);
+		const auto sPlatformUrl = RouteUrl(stRoute.sProvider, false);
+		if (sPlatformUrl.empty())
+		{
+			stResponse = co_await stClient.Send(stRequest);
+		}
+		else
+		{
+			OI::Http::ClientOptions stOptions;
+			stOptions.iTimeoutMilliseconds = iTimeout;
+			stOptions.sCaFile = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_CA");
+			stResponse = co_await OI::Http::Client::SendUrl(sPlatformUrl, stRequest, stOptions);
+		}
 	}
 	else
 	{
-		const bool bGpt = stRoute.sProvider == "GPT";
-		const auto sUrl = bGpt ? ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_GPT_URL", "https://api.openai.com/v1/chat/completions") : ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_URL", "https://api.deepseek.com/v1/chat/completions");
+		const auto sUrl = RouteUrl(stRoute.sProvider, true);
 		RequestError::Check(sUrl.starts_with("https://"), 503, "个人模型线路需要 HTTPS");
 		stRequest.vHeaders.emplace_back("Authorization", "Bearer " + stRoute.sApiKey);
 		OI::Http::ClientOptions stOptions;
@@ -448,7 +540,7 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 	if (sAnswer.empty())
 	{
 		RequestError::Check(bPlatform, 502, "个人模型响应格式错误");
-		co_await stManager.RefundModel(iMemberId, sDay, bImporting);
+		co_await stManager.RefundModel(iMemberId, sDay, bImporting, stRoute.sProvider);
 		RequestError::Check(!pProgress || !pProgress->Idle(), 504, "连续 100 秒未收到模型输出");
 		RequestError::Check(stResponse.iCode != OI_ERR_TIMEOUT || !pProgress, 504, "本轮模型识别超过 5 分钟");
 		throw RequestError(503, "模型转发服务不可用，请检查本机线路");
@@ -556,7 +648,7 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(ui
 {
 	auto& stManager = ArchiveMgr::Instance();
 	stEntry.sProvider = sProvider;
-	stEntry.sFingerprint = MemberCredential::Digest(sInstruction + "|" + sProvider + "|" + stRoute.sModel + (stRoute.sApiKey.empty() ? "" : "|personal") + "|" + sFacts);
+	stEntry.sFingerprint = MemberCredential::Digest(sInstruction + "|" + sProvider + "|" + stRoute.sModel + "|" + RouteUrl(sProvider, !stRoute.sApiKey.empty()) + (stRoute.sApiKey.empty() ? "" : "|personal") + "|" + sFacts);
 	auto sCached = co_await stManager.LoadSummary(iMemberId, stEntry.sFingerprint);
 	OI::RpcData::SummaryResult stResult;
 	if (!sCached.empty())
@@ -794,6 +886,20 @@ std::string ModelService::ModelName(const std::string& sProvider)
 {
 	const auto vProviders = Providers();
 	RequestError::Check(std::find(vProviders.begin(), vProviders.end(), sProvider) != vProviders.end(), 400, "模型未开放");
+	for (const auto& stRoute : CompatibleRoutes())
+	{
+		if (stRoute.sId == sProvider)
+		{
+			return stRoute.sPlatformModel;
+		}
+	}
+	for (const auto& stRoute : CompatibleRoutes())
+	{
+		if (stRoute.sId == sProvider)
+		{
+			return stRoute.sPlatformModel;
+		}
+	}
 	return sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_GPT_MODEL") : ServiceSettings::Environment("HEALTHYKEEP_DEEPSEEK_MODEL", "family-deepseek");
 }
 
@@ -827,7 +933,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMembe
 		ReportFile::Validate(sMimeType, sFile);
 		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
 		const bool bPersonalDeepSeek = stRoute.sProvider == "DeepSeek" && !stRoute.sApiKey.empty();
-		const auto vProviders = DocumentProviders(bPersonalDeepSeek);
+		const auto vProviders = DocumentProviders(bPersonalDeepSeek, stRoute.sProvider == "GPT" && !stRoute.sApiKey.empty());
 		RequestError::Check(std::find(vProviders.begin(), vProviders.end(), stSelection.sProvider) != vProviders.end(), 400, "所选模型未启用原件识别");
 		ModelSlot stSlot(m_stModelInUse);
 		if (stRoute.sProvider == "DeepSeek" && sMimeType == "application/pdf" && (bPersonalDeepSeek || PlatformDeepSeekFiles()))

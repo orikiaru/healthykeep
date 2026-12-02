@@ -22,7 +22,10 @@ class ModelService
   public:
 	static void InitPrompts();
 	static std::vector<std::string> Providers();
-	static std::vector<std::string> DocumentProviders(bool bPersonalDeepSeek);
+	static std::string ModelName(const std::string& sProvider);
+	static std::string PersonalModel(const std::string& sProvider);
+	static std::string RouteUrl(const std::string& sProvider, bool bPersonal);
+	static std::vector<std::string> DocumentProviders(bool bPersonalDeepSeek, bool bPersonalGpt = false);
 	static OI::Coro::TaskResult<ServiceStatus> ImportDraft(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static OI::Coro::TaskResult<ServiceStatus> ImportDocument(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, const std::string& sMimeType, const std::string& sFile, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static OI::Coro::TaskResult<ServiceStatus> Summarize(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::SummaryResult& stResult);
@@ -40,7 +43,6 @@ class ModelService
 	};
 	static DraftPass ValidateDraft(std::string sText, const DraftPass* pBaseline, const std::vector<std::string>& vConflicts);
 	static Json::Value DecodeModelObject(std::string sText);
-	static std::string ModelName(const std::string& sProvider);
 	static OI::RpcData::ImportResult Reconcile(const std::vector<DraftPass>& vPasses, std::vector<std::string>& vConflicts);
 	static OI::Coro::TaskResult<std::string> RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType = {}, const std::vector<std::string>& vConflicts = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pPlatformFileId = nullptr);
 	static OI::Coro::TaskResult<OI::RpcData::ImportResult> Import(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sSource, const std::string& sMimeType, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pPlatformFileId = nullptr);

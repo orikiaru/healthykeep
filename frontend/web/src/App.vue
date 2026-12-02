@@ -15,6 +15,7 @@ import {readRecognition} from "./recognition-stream.js";
 import RecognitionProgress from "./RecognitionProgress.vue";
 import ModelKeys from "./ModelKeys.vue";
 import PendingImports from "./PendingImports.vue";
+import BatchImport from "./BatchImport.vue";
 import AnalysisHistory from "./AnalysisHistory.vue";
 import MetricTrend from "./MetricTrend.vue";
 import IndicatorStandards from "./IndicatorStandards.vue";
@@ -63,7 +64,7 @@ function setKeySource(providerName, configured) {
   keySources.value = {...keySources.value, [providerName]: configured ? "个人密钥" : "平台额度"};
 }
 function providerLabel(name) {
-  return keySources.value[name] ? name + " · " + keySources.value[name] : name;
+  return Object.hasOwn(keySources.value, name) ? name + " · " + keySources.value[name] : name;
 }
 watch(providers, async routes => {
   keySources.value = {};
@@ -107,6 +108,7 @@ watch(importProviders, routes => {
   if (!routes.includes(provider.value)) provider.value = routes[0] || "";
 }, {flush: "sync"});
 watch([provider, sendFile], () => { consent.value = false; }, {flush: "sync"});
+const batchFiles = ref([]), batchComponent = ref(null), batchReviewId = ref(0);
 const appendImport = ref(false);
 const awaitingComparison = ref(false);
 const comparisonState = ref(null);
@@ -175,6 +177,11 @@ function onBrowserBack() {
     history.pushState({ healthykeepChild: true }, "");
     return;
   }
+  if (view.value === "editor" && batchReviewId.value && !viewingSource.value && !removeTarget.value) {
+    void closeEditor();
+    history.pushState({ healthykeepChild: true }, "");
+    return;
+  }
   if (viewingSource.value || removeTarget.value || (view.value === "import" && appendImport.value)) {
     viewingSource.value = null;
     removeTarget.value = null;
@@ -183,6 +190,7 @@ function onBrowserBack() {
     return;
   }
   navigatingBack = true;
+  if (view.value === "import") batchFiles.value = [];
   cancel();
   clearEditor();
   selectedFile.value = null;
@@ -268,7 +276,9 @@ async function api(path, options = {}, responseType = "json") {
       status.value = "登录已过期，请重新登录";
       throw Error(status.value);
     }
-    throw Error(msg.trim() || "请求失败");
+    const error = Error(msg.trim() || "请求失败");
+    error.status = res.status;
+    throw error;
   }
   if (typeof responseType === "function" && res.headers.get("Content-Type")?.startsWith("text/event-stream"))
     return readRecognition(res, responseType);
@@ -300,6 +310,8 @@ async function show() {
   }
 }
 function clearSession() {
+  batchFiles.value = [];
+  batchReviewId.value = 0;
   reportRequest?.abort();
   detailError.value = "";
   ++generation;
@@ -578,9 +590,41 @@ function resumeDraft(source, draft) {
   status.value = "请对照 PDF 原件核对，确认保存后纳入正式报告。";
 }
 async function closeEditor() {
+  const returnToBatch = Boolean(batchReviewId.value);
+  batchReviewId.value = 0;
   clearEditor();
-  view.value = "workspace";
-  await show();
+  view.value = returnToBatch ? "import" : "workspace";
+  if (!returnToBatch) await show();
+}
+function resumeBatchDraft(source, draft) {
+  resumeDraft(source, draft);
+  batchReviewId.value = source.id;
+}
+function resolveBatchDraft() {
+  if (batchReviewId.value) batchComponent.value?.resolve(batchReviewId.value);
+}
+async function discardPendingForm() {
+  if (busy.value || !pendingDraftIds.value.length) return;
+  const sourceIds = [...new Set(pendingDraftIds.value)];
+  const files = reportSources.value.filter(item => sourceIds.includes(item.id)).map(item => item.name);
+  if (!window.confirm("删除整份待确认表单？\n" + files.join("\n") + "\n重新登录后也不会再提示核对。已保存的报告和它们引用的原件会保留。")) return;
+  const token = access.value;
+  busy.value = true;
+  try {
+    await api("/api/import/pending", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sourceIds }),
+    });
+    if (access.value !== token) return;
+    resolveBatchDraft();
+    await closeEditor();
+    if (access.value === token && !status.value) status.value = "已删除待确认表单。";
+  } catch (error) {
+    if (access.value === token) status.value = error.message;
+  } finally {
+    busy.value = false;
+  }
 }
 function registerLocalFile(file) {
   const item = { id: nextLocalSourceId--, name: file.name, mimeType: file.type, file };
@@ -677,6 +721,7 @@ async function save() {
         }),
       },
     );
+    resolveBatchDraft();
     savedMessage = "报告已保存。";
     if (!isEdit) {
       savedMessage = result.added > 0 || result.updated > 0
@@ -697,10 +742,12 @@ async function save() {
       reports.value = archive.reports;
       const savedReport = archive.reports.find(r => r.day === savedDay);
       selected.value = String(savedReport?.id || archive.reports[0]?.id || "");
+      const returnToBatch = Boolean(batchReviewId.value);
+      batchReviewId.value = 0;
       clearEditor();
       detailError.value = "";
       report.value = null;
-      view.value = "workspace";
+      view.value = returnToBatch ? "import" : "workspace";
       const version = ++generation;
       status.value = savedMessage;
       if (selected.value) {
@@ -717,8 +764,10 @@ async function save() {
   } catch (e) {
     if (access.value !== token) return;
     if (savedMessage) {
+      const returnToBatch = Boolean(batchReviewId.value);
+      batchReviewId.value = 0;
       clearEditor();
-      view.value = "workspace";
+      view.value = returnToBatch ? "import" : "workspace";
       archiveNeedsRefresh = true;
       status.value = savedMessage + " 刷新档案后可查看。";
     } else {
@@ -737,6 +786,7 @@ function cancel() {
   reading.value = false;
 }
 function openImport(append = false) {
+  batchFiles.value = [];
   cancel();
   if (!append) clearEditor();
   else {
@@ -755,6 +805,8 @@ function openImport(append = false) {
   ++generation;
 }
 function leaveImport() {
+  batchFiles.value = [];
+  batchReviewId.value = 0;
   cancel();
   source.value = "";
   selectedFile.value = null;
@@ -814,6 +866,25 @@ async function prepareFile(readText = false) {
 }
 async function read(event) {
   cancel();
+  const files = Array.from(event.target.files);
+  if (files.length > 1) {
+    selectedFile.value = null;
+    uploadFile.value = null;
+    source.value = "";
+    consent.value = false;
+    try {
+      const checked = files.map(checkedSourceFile);
+      if (checked.some(file => file.type !== "application/pdf")) throw Error("批量识别只支持 PDF，请单独选择照片。");
+      if (!documentProviders.value.length) throw Error("批量识别需要支持文件的模型。");
+      batchFiles.value = checked;
+      consent.value = false;
+      status.value = "";
+    } catch (error) {
+      event.target.value = "";
+      status.value = error.message;
+    }
+    return;
+  }
   try {
     const file = event.target.files[0];
     source.value = "";
@@ -1222,7 +1293,7 @@ function printReport() {
         :disabled="busy"
         @click="closeEditor"
       >
-        ← 返回档案
+        ← {{ batchReviewId ? "返回批量导入" : "返回档案" }}
       </button>
       <h1>{{ editing ? "编辑体检报告" : "录入体检报告" }}</h1>
       <label
@@ -1268,7 +1339,7 @@ function printReport() {
       >
         ＋ 添加指标
       </button>
-      <button type="button" class="quiet" :disabled="metrics.length >= 250" @click="openImport(true)">继续识别文件</button>
+      <button v-if="!batchReviewId" type="button" class="quiet" :disabled="metrics.length >= 250" @click="openImport(true)">继续识别文件</button>
       <div class="actions">
         <button :disabled="busy">保存报告</button
         ><button
@@ -1279,6 +1350,8 @@ function printReport() {
         >
           取消
         </button>
+        <button v-if="pendingDraftIds.length" type="button" class="quiet remove-metric"
+          :disabled="busy" @click="discardPendingForm">删除整份表单</button>
       </div>
     </form>
     <SourceViewer v-if="(view === 'editor' || view === 'workspace') && viewingSource" :key="viewingSource.id"
@@ -1294,7 +1367,9 @@ function printReport() {
         <button v-if="removalSource" type="button" @click="removeMetrics(true)">移除此文件的全部 {{ removalCount }} 项</button>
       </div>
     </dialog>
-    <form v-if="view === 'import'" id="importer" @submit.prevent="recognize">
+    <BatchImport v-if="batchFiles.length && (view === 'import' || batchReviewId)" v-show="view === 'import'" ref="batchComponent" :files="batchFiles" :provider="provider" :providers="documentProviders" :provider-label="providerLabel" :api="api"
+      @back="leaveImport" @resume="resumeBatchDraft" />
+    <form v-if="view === 'import' && !batchFiles.length" id="importer" @submit.prevent="recognize">
       <button
         type="button"
         class="quiet back"
@@ -1313,6 +1388,7 @@ function printReport() {
         >选择报告照片或 PDF（原件最大 8 MiB）<input
           type="file"
           :accept="sourceFileTypes"
+          :multiple="!appendImport"
           @change="read"
       /></label>
       <p v-if="selectedFile">
@@ -1337,7 +1413,7 @@ function printReport() {
         <textarea v-model="source" rows="12" :readonly="sendFile || reading" @input="consent = false"
           :placeholder="sendFile ? '文字读取失败时仍可发送所选文件。' : '可选择文件提取文字，也可直接粘贴报告文字。请核对后再发送。'"></textarea>
       </label>
-      <p>每份报告独立解析两次，有分歧时再核对一次。平台密钥每人每天可调用识别模型 12 次；使用个人密钥时不计入平台额度。</p>
+      <p>每份报告独立解析两次，有分歧时再核对一次。使用平台额度时，每人每条线路每天最多调用识别模型 12 次。使用个人密钥时按提供商规则计费。</p>
       <label
         ><input v-model="consent" type="checkbox" required />
         {{ sendFile ? "同意将所选文件发送给模型" : "同意仅将上方报告文字发送给模型" }}</label

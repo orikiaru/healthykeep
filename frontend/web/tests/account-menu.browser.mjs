@@ -230,6 +230,7 @@ describe("工作台账号菜单", () => {
       await page.getByLabel("密码", {exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
       await page.getByRole("button",{name:"查看本次原件"}).click();
+      await page.getByText("该指标未记录来源页码",{exact:true}).waitFor();
       await page.getByRole("button",{name:"重试"}).click();
       await page.getByLabel("PDF 第 1 页",{exact:true}).waitFor();
       await page.getByRole("button",{name:"下一页"}).click();
@@ -309,6 +310,51 @@ describe("工作台账号菜单", () => {
     } finally {
       await page.close();
     }
+  });
+
+  it("核对草稿时可取消删除，失败保留表单，成功后重新登录不再提示", async () => {
+    const page = await browser.newPage();
+    try {
+      await mockAccountApi(page,"member",false);
+      const source = {id:44,name:"测试原件.pdf",mimeType:"application/pdf"};
+      let attempts = 0, discarded = false;
+      await page.route("**/api/import/pending", route => {
+        if (route.request().method() === "GET") return route.fulfill({json:{sources:discarded ? [] : [source]}});
+        assert.equal(route.request().method(),"DELETE");
+        assert.deepEqual(route.request().postDataJSON(),{sourceIds:[44]});
+        if (++attempts === 1) return route.fulfill({status:503,contentType:"text/plain",body:"测试服务暂时不可用"});
+        discarded = true;
+        return route.fulfill({json:{deleted:true}});
+      });
+      await page.route("**/api/import/pending?id=44",route => route.fulfill({json:{
+        day:"2023-11-26",metrics:[{name:"测试项目",value:"5",sourcePage:1}]
+      }}));
+      async function signIn() {
+        await page.getByLabel("账号",{exact:true}).fill("member");
+        await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
+        await page.getByRole("button",{name:"登录",exact:true}).click();
+      }
+      await page.goto(url);
+      await signIn();
+      await page.getByRole("button",{name:"核对表单"}).click();
+      const discard = page.getByRole("button",{name:"删除整份表单"});
+      page.once("dialog",dialog => dialog.dismiss());
+      await discard.click();
+      assert.equal(attempts,0);
+      page.once("dialog",dialog => dialog.accept());
+      await discard.click();
+      await page.getByText("测试服务暂时不可用",{exact:true}).waitFor();
+      assert.equal(await page.getByLabel("指标名称").inputValue(),"测试项目");
+      page.once("dialog",dialog => dialog.accept());
+      await discard.click();
+      await page.getByText("已删除待确认表单。",{exact:true}).waitFor();
+      await page.locator("details.account-menu summary").click();
+      await page.getByRole("button",{name:"退出",exact:true}).click();
+      const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/import/pending");
+      await signIn();
+      assert.deepEqual(await (await refreshed).json(),{sources:[]});
+      assert.equal(await page.getByRole("button",{name:"核对表单"}).count(),0);
+    } finally { await page.close(); }
   });
 
   it("待确认列表断网恢复后收起，历史空正文结束加载", async () => {

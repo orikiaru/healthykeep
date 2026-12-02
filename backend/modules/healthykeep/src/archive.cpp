@@ -168,7 +168,9 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetArchive(uint64_t iMemberId, O
 		stKey.iMember = iMemberId;
 		stKey.sProvider = "DeepSeek";
 		const bool bPersonalDeepSeek = co_await Select(stKey, &OI::RpcData::ProviderKeyRow::iKeyVersion);
-		stResult.vDocumentProviders = ModelService::DocumentProviders(bPersonalDeepSeek);
+		stKey.sProvider = "GPT";
+		const bool bPersonalGpt = co_await Select(stKey, &OI::RpcData::ProviderKeyRow::iKeyVersion);
+		stResult.vDocumentProviders = ModelService::DocumentProviders(bPersonalDeepSeek, bPersonalGpt);
 		stResult.vComparison.clear();
 		if (vHistory.size() >= 2)
 		{
@@ -234,20 +236,19 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::Erase(uint64_t iMemberId, uint64
 		co_return ServiceStatus::FromException(stError);
 	}
 }
-OI::Coro::TaskResult<int32_t> ArchiveMgr::ReserveModel(uint64_t iMemberId, std::string sDay, bool bImporting)
+OI::Coro::TaskResult<int32_t> ArchiveMgr::ReserveModel(uint64_t iMemberId, std::string sDay, bool bImporting, std::string sProvider)
 {
 	std::string sTable = bImporting ? "recognition_usage" : "`usage`";
 	OI::Db::Batch stBatch;
-	stBatch.Add("INSERT INTO " + sTable + " (member,day,count) VALUES(?,?,0) ON DUPLICATE KEY UPDATE count=count", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay)});
-	stBatch.AddExpectAffected(1, "UPDATE " + sTable + " SET count=count+1 WHERE member=? AND day=? AND count<?", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay), OI::Db::Parameter(bImporting ? 12 : 5)});
+	stBatch.Add("INSERT INTO model_route_usage (member,day,provider,importing,count) SELECT ?,?,?,?,COALESCE((SELECT count FROM " + sTable + " WHERE member=? AND day=?),0) ON DUPLICATE KEY UPDATE count=count", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay), OI::Db::Parameter(sProvider), OI::Db::Parameter(bImporting), OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay)});
+	stBatch.AddExpectAffected(1, "UPDATE model_route_usage SET count=count+1 WHERE member=? AND day=? AND provider=? AND importing=? AND count<?", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay), OI::Db::Parameter(sProvider), OI::Db::Parameter(bImporting), OI::Db::Parameter(bImporting ? 12 : 5)});
 	co_return co_await Transaction(std::move(stBatch), 429);
 }
 
-OI::Coro::TaskResult<int32_t> ArchiveMgr::RefundModel(uint64_t iMemberId, std::string sDay, bool bImporting)
+OI::Coro::TaskResult<int32_t> ArchiveMgr::RefundModel(uint64_t iMemberId, std::string sDay, bool bImporting, std::string sProvider)
 {
-	std::string sTable = bImporting ? "recognition_usage" : "`usage`";
-	std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay)};
-	co_await Query("UPDATE " + sTable + " SET count=count-1 WHERE member=? AND day=? AND count>0", std::move(vParameters));
+	std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay), OI::Db::Parameter(sProvider), OI::Db::Parameter(bImporting)};
+	co_await Query("UPDATE model_route_usage SET count=count-1 WHERE member=? AND day=? AND provider=? AND importing=? AND count>0", std::move(vParameters));
 	co_return OI_OK;
 }
 
@@ -349,5 +350,21 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::ReadPendingImport(uint64_t iMemb
 	RequestError::Check(!stRows.vRows.empty(), 404, "待确认草稿不存在");
 	OI::RpcData::PendingImportRow stRow;
 	RequestError::Check(stRow.FromDbMap(stRows.vRows.front().mCells) && OI::Rpc::FromJsonText(stRow.sDraft, stResult), 503, "待确认草稿无效");
+	co_return ServiceStatus{};
+}
+
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::DiscardPendingImports(uint64_t iMemberId, const OI::RpcData::PendingImportDiscard& stInput, OI::RpcData::SourceDeleteResult& stResult)
+{
+	RequestError::Check(!stInput.vSourceIds.empty() && stInput.vSourceIds.size() <= 250, 400, "请选择待删除的草稿");
+	OI::Db::Batch stBatch;
+	SourceStore::LockMember(stBatch, iMemberId);
+	for (const auto iSourceId : stInput.vSourceIds)
+	{
+		RequestError::Check(iSourceId > 0, 400, "草稿编号无效");
+		stBatch.AddExpectAffected(1, "DELETE FROM pending_imports WHERE member=? AND source_id=?", {iMemberId, iSourceId});
+	}
+	SourceStore::RemoveUnreferenced(stBatch, iMemberId);
+	co_await Transaction(std::move(stBatch), 404, "待确认草稿不存在或已处理");
+	stResult.bDeleted = true;
 	co_return ServiceStatus{};
 }

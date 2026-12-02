@@ -68,6 +68,7 @@ int32_t HealthServer::Init()
 	Register("GET", "/api/analysis/history", GetAnalysisHistory);
 	Register("GET", "/api/analysis/detail", GetAnalysisHistory);
 	Register("GET", "/api/import/pending", GetPendingImport);
+	Register("DELETE", "/api/import/pending", DiscardPendingImports);
 	Register("GET", "/api/standards", ListStandards);
 	Register("POST", "/api/admin/standards", SaveStandard);
 	Register("POST", "/api/standards/suggest", SuggestStandard);
@@ -585,6 +586,23 @@ OI::Coro::Task HealthServer::GetPendingImport(const OI::Http::Request& stRequest
 			const auto stStatus = co_await stArchive.PendingImports(iMember, stResult);
 			Reply(stResponse, stStatus, stResult);
 		}
+	}
+	catch (const std::exception& stError)
+	{
+		ReplyError(stResponse, ServiceStatus::FromException(stError));
+	}
+}
+
+OI::Coro::Task HealthServer::DiscardPendingImports(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
+{
+	try
+	{
+		const auto iMemberId = co_await Authenticate(stRequest, stResponse);
+		OI::RpcData::PendingImportDiscard stInput;
+		RequestError::Check(stRequest.GetJson(stInput) == OI_OK, 400, "草稿删除请求格式错误");
+		OI::RpcData::SourceDeleteResult stResult;
+		const auto stStatus = co_await ArchiveMgr::Instance().DiscardPendingImports(iMemberId, stInput, stResult);
+		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
 	{

@@ -2,6 +2,8 @@
 #include "app.h"
 #include "oi_rpcdata_analysislist.h"
 #include "oi_rpcdata_pendingimportlist.h"
+#include "oi_rpcdata_pendingimportdiscard.h"
+#include "oi_rpcdata_sourcedeleteresult.h"
 #include "oi_rpcdata_importresult.h"
 #include "oi_rpcdata_summaryresult.h"
 #include "oi_rpcdata_archiveresult.h"
@@ -24,13 +26,14 @@ class ArchiveMgr
 	OI::Coro::Task SavePendingImport(uint64_t iMember, uint64_t iSource, const OI::RpcData::ImportResult& stDraft);
 	OI::Coro::TaskResult<ServiceStatus> PendingImports(uint64_t iMember, OI::RpcData::PendingImportList& stResult);
 	OI::Coro::TaskResult<ServiceStatus> ReadPendingImport(uint64_t iMember, uint64_t iSource, OI::RpcData::ImportResult& stResult);
+	OI::Coro::TaskResult<ServiceStatus> DiscardPendingImports(uint64_t iMemberId, const OI::RpcData::PendingImportDiscard& stInput, OI::RpcData::SourceDeleteResult& stResult);
 	OI::Coro::TaskResult<std::vector<OI::RpcData::ArchivedReport>> History(uint64_t iMemberId);
 	OI::Coro::TaskResult<ServiceStatus> GetArchive(uint64_t iMemberId, OI::RpcData::ArchiveResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> GetReport(uint64_t iMemberId, uint64_t iReportId, OI::RpcData::ReportResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> Save(uint64_t iMemberId, uint64_t iReportId, const OI::RpcData::ReportWrite& stReport, OI::RpcData::SaveReportResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> Erase(uint64_t iMemberId, uint64_t iReportId, uint32_t iRevision, OI::RpcData::DeleteReportResult& stResult);
-	OI::Coro::TaskResult<int32_t> ReserveModel(uint64_t iMemberId, std::string sDay, bool bImporting);
-	OI::Coro::TaskResult<int32_t> RefundModel(uint64_t iMemberId, std::string sDay, bool bImporting);
+	OI::Coro::TaskResult<int32_t> ReserveModel(uint64_t iMemberId, std::string sDay, bool bImporting, std::string sProvider);
+	OI::Coro::TaskResult<int32_t> RefundModel(uint64_t iMemberId, std::string sDay, bool bImporting, std::string sProvider);
 	OI::Coro::TaskResult<std::string> LoadSummary(uint64_t iMemberId, std::string sFingerprint);
 	OI::Coro::TaskResult<int32_t> SaveSummary(uint64_t iMemberId, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary);
 	OI::Coro::TaskResult<ServiceStatus> ListAnalyses(uint64_t iMemberId, uint64_t iBefore, OI::RpcData::AnalysisList& stResult);

@@ -162,6 +162,19 @@ async function verifyIntake(token) {
   const withBlankAlias = (await get(token)).reports.find(row => row.day === blankDay);
   assert.equal(withBlankAlias.metrics.find(row => row.name === '体重').code,'weight');
   assert.equal(withBlankAlias.metrics.find(row => row.name === '体重测定').parsed.kind,'missing');
+  const editDay = '2020-06-17';
+  await api(token,'POST','reports',report(editDay,'60'));
+  const beforeEdit = (await get(token)).reports.find(row => row.day === editDay);
+  const candidates = ['61','62'];
+  const responses = await Promise.all(candidates.map(value => fetch(base + '/api/reports?id=' + beforeEdit.id,{
+    method:'PUT',headers:{Authorization:'Bearer ' + token,'Content-Type':'application/json'},
+    body:JSON.stringify({...report(editDay,value),revision:beforeEdit.revision})
+  })));
+  assert.deepEqual(responses.map(response => response.status).sort(),[200,409]);
+  const winner = responses.findIndex(response => response.status === 200);
+  const afterEdit = (await get(token)).reports.find(row => row.day === editDay);
+  assert.equal(afterEdit.metrics[0].value,candidates[winner]);
+  assert.equal(afterEdit.revision,beforeEdit.revision+1);
 }
 async function verifyReportSources(owner, other, manager) {
   const fileApi = (token, method, path, body, mime) => fetch(base + '/api/report/source' + path, {
@@ -363,10 +376,11 @@ const relay=http.createServer(async(req,res)=>{
     if (review.source === '合成报告') assert.ok(review.conflictFields.includes('体检人性别'));
   }
   if (importing && request.messages[1].content === '合成同名顺序') {
-    const duplicate = value => ({...metric(value),name:'同一原名'});
+    const duplicate = value => ({...metric(value),name:'同一原名',sourcePage:Number(value)});
     const unique = name => ({...metric('1'),name});
     const duplicates = [duplicate('1'),duplicate('2')];
     const uniqueRows = [unique('合成 A'),unique('合成 B')];
+    uniqueRows[0].sourcePage = reorderedPasses === 0 ? 1 : 2;
     reorderedPasses++;
     const metrics = reorderedPasses===1 ? [...duplicates,...uniqueRows] : [...uniqueRows,...duplicates.reverse()];
     res.setHeader('Content-Type','application/json');
@@ -418,6 +432,7 @@ const relay=http.createServer(async(req,res)=>{
     assert.ok(documentFixture);
     const isPdf = documentFixture.mime === 'application/pdf';
     const [file] = part.filter(item => item.type === (isPdf ? 'file' : 'image_url'));
+    if (isPdf) assert.equal(file.file.filename, 'report.pdf');
     const url = isPdf ? file.file.file_data : file.image_url.url;
     assert.ok(url.startsWith('data:' + documentFixture.mime + ';base64,'));
     assert.ok(Buffer.from(url.split(',')[1], 'base64').equals(documentFixture.data));
@@ -600,7 +615,8 @@ try {
   assert.equal(documentCalls,3);
   const reordered = await api(bob,'POST','import/draft',{...selector,text:'合成同名顺序'});
   assert.equal(reordered.attempts,2);
-  assert.deepEqual(reordered.metrics.filter(row=>row.name==='同一原名').map(row=>row.value).sort(),['1','2']);
+  assert.deepEqual(reordered.metrics.filter(row=>row.name==='同一原名').map(row=>[row.value,row.sourcePage]).sort(),[['1',1],['2',2]]);
+  assert.equal(reordered.metrics.find(row=>row.name==='合成 A').sourcePage,0,'分次识别页码不同时不猜来源页');
 
   const manager = (await signIn(adminCredentials)).token;
   const {standards} = await api(bob,'GET','standards');

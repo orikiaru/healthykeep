@@ -255,6 +255,17 @@ rpcdata ModelPromptConfig json {
     4 [json trend] vector<string> vTrend;
     5 [json standardMatching] vector<string> vStandardMatching;
 }
+rpcdata CompatibleModelRoute json {
+    0 [json id] string sId;
+    1 [json platformUrl] string sPlatformUrl;
+    2 [json platformModel] string sPlatformModel;
+    3 [json personalUrl] string sPersonalUrl;
+    4 [json personalModel] string sPersonalModel;
+    5 [json documents] bool bDocuments;
+}
+rpcdata CompatibleModelRoutes json {
+    0 [json routes] vector<CompatibleModelRoute> vRoutes;
+}
 rpcdata ProviderKeyInput json {
     0 [json envelope] string sEnvelope;
     1 [json version] uint32_t iVersion;
@@ -273,4 +284,7 @@ rpcdata AnalysisList json {
 
 rpcdata PendingImportList json {
     0 [json sources] vector<ReportSource> vSources;
+}
+rpcdata PendingImportDiscard json {
+    0 [json sourceIds] vector<uint64_t> vSourceIds;
 }

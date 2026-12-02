@@ -40,6 +40,13 @@ rpcdata RecognitionUsageRow db(recognition_usage) {
     1 [db day] [dbkey] [dbtype CHAR 10] string sDay;
     2 [db count] uint32_t iCount;
 }
+rpcdata ModelRouteUsageRow db(model_route_usage) {
+    0 [db member] [dbkey] uint64_t iMember;
+    1 [db day] [dbkey] [dbtype CHAR 10] string sDay;
+    2 [db provider] [dbkey] [dbtype VARBINARY 32] string sProvider;
+    3 [db importing] [dbkey] bool bImporting;
+    4 [db count] uint32_t iCount;
+}
 rpcdata AccountRow db(accounts) {
     0 [db member_id] [dbkey] uint64_t iMemberId;
     1 [db password_salt] [dbtype VARBINARY 32] string sPasswordSalt;
