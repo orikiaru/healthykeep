@@ -1,0 +1,18 @@
+{
+  "pages": [
+    { "path": "pages/home/index", "style": { "navigationBarTitleText": "HealthyKeep" } },
+    { "path": "pages/login/index", "style": { "navigationBarTitleText": "家庭体检档案" } },
+    { "path": "pages/archive/index", "style": { "navigationBarTitleText": "体检档案" } },
+    { "path": "pages/import/index", "style": { "navigationBarTitleText": "报告录入与核对" } },
+    { "path": "pages/trend/index", "style": { "navigationBarTitleText": "指标趋势" } },
+    { "path": "pages/history/index", "style": { "navigationBarTitleText": "历史分析记录" } },
+    { "path": "pages/accounts/index", "style": { "navigationBarTitleText": "账号审核" } },
+    { "path": "pages/keys/index", "style": { "navigationBarTitleText": "个人模型密钥" } },
+    { "path": "pages/standards/index", "style": { "navigationBarTitleText": "指标标准库" } }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarBackgroundColor": "#ffffff",
+    "backgroundColor": "#eef2f1"
+  }
+}

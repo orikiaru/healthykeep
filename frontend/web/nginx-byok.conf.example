@@ -2,6 +2,7 @@
 # Configure ssl_certificate and ssl_certificate_key in the enclosing server.
 # Restrict the backend listener to this trusted proxy.
 root /srv/healthykeep/frontend/web/dist;
+index index.html;
 location /api/ {
     # This root-owned, access-restricted file must contain exactly a
     # proxy_set_header X-HealthyKeep-Tls directive whose value matches the

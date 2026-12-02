@@ -14,9 +14,13 @@ async function verifyAsset(path, remotePath = path) {
   return expected;
 }
 const html = (await verifyAsset("index.html", "./")).toString("utf8");
-const assets = Array.from(html.matchAll(/(?:src|href)="(\.\/assets\/[^"]+)"/g), match => match[1]);
-assert.ok(assets.some(path => path.endsWith(".js")) && assets.some(path => path.endsWith(".css")), "缺少入口资源");
-await Promise.all(assets.map(path => verifyAsset(path)));
+assert.equal((await verifyAsset("mobile/index.html", "mobile/")).toString("utf8"), html, "根入口应加载同一共享客户端");
+const desktop = (await verifyAsset("desktop.html")).toString("utf8");
+for (const [entry, prefix] of [[html, "/mobile/assets/"], [desktop, "./assets/"]]) {
+  const assets = Array.from(entry.matchAll(/(?:src|href)="([^"]+)"/g), match => match[1]).filter(path => path.startsWith(prefix));
+  assert.ok(assets.some(path => path.endsWith(".js")) && assets.some(path => path.endsWith(".css")), "缺少入口资源");
+  await Promise.all(assets.map(path => verifyAsset(path.replace(/^\//, ""))));
+}
 const archive = await fetch(new URL("api/archive", root), { signal: AbortSignal.timeout(10000) });
 assert.equal(archive.status, 401, "匿名读取档案");
 assert.match(archive.headers.get("content-type") || "", /^text\/plain\s*;\s*charset=utf-8$/i);

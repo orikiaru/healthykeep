@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch, onBeforeUnmount } from "vue";
 import RecognitionProgress from "./RecognitionProgress.vue";
-import { referenceLines, resolveReferences } from "./trend-references.mjs";
+import { contextReports, trendData, trendRequestBody } from "../../client/src/pages/archive/trend-model.mjs";
 
 const props = defineProps({
   providerLabel: { type: Function, required: true },
@@ -18,93 +18,21 @@ const scopeLabels = {
   report: "加上所选日期整份报告的全部指标",
 };
 let pending;
-const code = computed(() => (props.row.current || props.row.previous)?.code);
-const selectedSex = computed(() => props.reports.find(report => report.day === props.day)?.sex || "unknown");
-const history = computed(() => props.reports
-  .filter(report => report.day <= props.day)
-  .map(report => ({
-    day: report.day,
-    sex: report.sex || "unknown",
-    time: Date.parse(report.day + "T00:00:00Z"),
-    metric: report.metrics.find(metric => metric.code === code.value &&
-      (!metric.sexRestricted || (report.sex || "unknown") === selectedSex.value)),
-  }))
-  .sort((first, second) => first.time - second.time));
-const observations = computed(() => history.value.filter(point => point.metric?.value?.trim()));
-const eligibleReports = computed(() => props.reports.filter(r => r.day <= props.day)
-  .map(r => ({ ...r, metrics: r.metrics.filter(m => m.value?.trim() && (!m.sexRestricted || (r.sex || "unknown") === selectedSex.value)) }))
-  .filter(r => r.metrics.length).sort((a,b) => a.day.localeCompare(b.day)));
-const fileOptions = computed(() => eligibleReports.value.flatMap(r => {
-  const ids = [...new Set(r.metrics.map(m => Number(m.sourceId)).filter(id => id > 0))];
-  return ids.map(id => ({id, day:r.day, name:r.sources?.find(s => Number(s.id) === id)?.name ||
-    r.metrics.find(m => Number(m.sourceId) === id).name + "等指标的导入文件"}));
-}));
-const previewReports = computed(() => {
-  if (scope.value === "metric") return [];
-  if (scope.value === "report") return eligibleReports.value.filter(r => chosenDays.value.includes(r.day));
-  return eligibleReports.value.map(r => ({day:r.day, metrics:r.metrics.filter(m => chosenFiles.value.includes(Number(m.sourceId)))}))
-    .filter(r => r.metrics.length);
-});
+const data = computed(() => trendData(props.reports, props.row, props.day));
+const code = computed(() => data.value.code);
+const history = computed(() => data.value.history);
+const observations = computed(() => data.value.observations);
+const eligibleReports = computed(() => data.value.eligibleReports);
+const fileOptions = computed(() => data.value.files);
+const previewReports = computed(() => contextReports(data.value, scope.value, chosenDays.value, chosenFiles.value));
 function changeScope() {
   resetAnalysis();
   const last = observations.value.at(-1);
   chosenDays.value = last ? [last.day] : [];
   chosenFiles.value = last?.metric.sourceId ? [Number(last.metric.sourceId)] : [];
 }
-const panels = computed(() => {
-  const groups = new Map();
-  const rows = history.value;
-  for (const [index, point] of rows.entries()) {
-    const metric = point.metric;
-    if (!metric?.value?.trim()) continue;
-    const reading = metric.parsed;
-    const pressure = (props.row.policy === "pressure" || code.value === "bp") && reading?.kind !== "number";
-    const key = JSON.stringify([metric.unit, pressure]);
-    if (!groups.has(key)) groups.set(key, {
-      unit: metric.unit, pressure, rows: [], lines: (pressure ? ["收缩压", "舒张压"] : [props.row.name])
-        .map(label => ({ label, points: [] })),
-    });
-    const group = groups.get(key);
-    group.rows.push({ ...point, index });
-    if (pressure ? reading?.kind !== "pair" : reading?.kind !== "number") continue;
-    const values = pressure ? [reading.systolic, reading.diastolic] : [reading.number];
-    values.forEach((value, i) => {
-      if (value !== "" && Number.isFinite(Number(value)))
-        group.lines[i].points.push({ ...point, index, value: Number(value) });
-    });
-  }
-  const first = rows[0]?.time, last = rows.at(-1)?.time;
-  return [...groups.values()].map(group => {
-    const resolved = resolveReferences(group.rows, group.unit, group.pressure);
-    const values = group.lines.flatMap(line => line.points.map(point => point.value));
-    for (const row of resolved) values.push(...Object.values(row.source?.values || {}));
-    if (!values.length) return null;
-    const low = values.reduce((a, b) => Math.min(a, b));
-    const high = values.reduce((a, b) => Math.max(a, b));
-    const x = time => first === last ? 150 : 8 + 284 * (time - first) / (last - first);
-    const y = value => low === high ? 36 : 64 - 56 * (value - low) / (high - low);
-    for (const line of group.lines) {
-      let previous = -2;
-      line.path = line.points.map(point => {
-        point.x = x(point.time);
-        point.y = y(point.value);
-        const command = previous + 1 === point.index ? "L" : "M";
-        previous = point.index;
-        return command + point.x + " " + point.y;
-      }).join(" ");
-    }
-    return { ...group, low, high, resolved, references: referenceLines(resolved, x, y) };
-  }).filter(Boolean);
-});
-const borrowed = computed(() => {
-  const byDay = new Map();
-  for (const panel of panels.value) {
-    for (const row of panel.resolved) {
-      if (row.source?.values && row.source.day !== row.day) byDay.set(row.day, row.source);
-    }
-  }
-  return byDay;
-});
+const panels = computed(() => data.value.panels);
+const borrowed = computed(() => data.value.borrowed);
 function referenceStyle(label) {
   return { "ref-lower": label.endsWith("下限"), "ref-upper": label.endsWith("上限"), "ref-diastolic": label.startsWith("舒张压") };
 }
@@ -137,7 +65,8 @@ async function analyze() {
   try {
     const result = await props.api("/api/trend", {
       method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-      body: JSON.stringify({ code: code.value, throughDay: props.day, provider: chosenModel.value, consent: true, scope: scope.value, ...(scope.value === "report" ? {days: chosenDays.value} : scope.value === "source" ? {sourceIds: chosenFiles.value} : {}) }),
+      body: JSON.stringify(trendRequestBody({ code: code.value, throughDay: props.day, provider: chosenModel.value,
+        consent: consent.value, scope: scope.value, days: chosenDays.value, sourceIds: chosenFiles.value })),
       signal: request.signal,
     }, state => {
       if (!request.signal.aborted) progress.value = {...state, received: performance.now()};

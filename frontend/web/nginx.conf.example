@@ -1,5 +1,6 @@
 # Add to the HealthyKeep virtual host after deploying frontend/web/dist.
 root /srv/healthykeep/frontend/web/dist;
+index index.html;
 location /api/ {
     proxy_set_header X-HealthyKeep-Tls "";
     proxy_pass http://127.0.0.1:8766;

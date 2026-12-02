@@ -86,7 +86,7 @@ describe("工作台账号菜单", () => {
   let server, browser, url;
   before(async () => {
     const { chromium } = loadPlaywright();
-    await access(new URL("../dist/index.html", import.meta.url)).catch(error => {
+    await access(new URL("../dist/desktop.html", import.meta.url)).catch(error => {
       throw new Error("请先运行 npm --prefix frontend/web run build 生成待测页面。", { cause: error });
     });
     server = await preview({
@@ -127,7 +127,7 @@ describe("工作台账号菜单", () => {
         }
         await route.fulfill({json});
       });
-      await page.goto("https://healthykeep.test/");
+      await page.goto("https://healthykeep.test/desktop.html");
       await page.getByLabel("账号", {exact: true}).fill("member");
       await page.getByLabel("密码", {exact: true}).fill("fixturepassword");
       await page.getByRole("button", {name: "登录", exact: true}).click();
@@ -164,7 +164,7 @@ describe("工作台账号菜单", () => {
       await page.route("**/api/archive", route => route.fulfill({json: {
         member: "member", reports: [], providers: ["DeepSeek"], documentProviders: ["DeepSeek"]
       }}));
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号", {exact: true}).fill("member");
       await page.getByLabel("密码", {exact: true}).fill("fixturepassword");
       await page.getByRole("button", {name: "登录", exact: true}).click();
@@ -233,7 +233,7 @@ describe("工作台账号菜单", () => {
         assert.match(route.request().headers().authorization, /^Bearer /);
         return route.fulfill({contentType:"application/pdf",body});
       });
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号", {exact:true}).fill("member");
       await page.getByLabel("密码", {exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
@@ -254,11 +254,13 @@ describe("工作台账号菜单", () => {
       assert.equal(download.suggestedFilename(),source.name);
       assert.deepEqual(await readFile(await download.path()),Buffer.from(body));
       await page.getByRole("button",{name:"关闭",exact:true}).click();
+      await page.waitForFunction(() => !history.state?.healthykeepChild);
       await page.getByText(/本次报告的导入原件/).click();
       await page.getByRole("button",{name:/血常规原件.pdf · 查看与下载/}).click();
       await page.getByLabel("PDF 第 1 页",{exact:true}).waitFor();
       assert.equal(completeFetches,1);
       await page.getByRole("button",{name:"关闭",exact:true}).click();
+      await page.waitForFunction(() => !history.state?.healthykeepChild);
       metric.sourcePage = 2;
       let originalRequests = 0;
       await page.route("**/api/report/source?id=43", route => {
@@ -302,7 +304,7 @@ describe("工作台账号菜单", () => {
         submission = route.request().postDataJSON();
         return route.fulfill({json:{saved:true,added:1,updated:0,ignored:0}});
       });
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
@@ -348,7 +350,7 @@ describe("工作台账号菜单", () => {
         await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
         await page.getByRole("button",{name:"登录",exact:true}).click();
       }
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await signIn();
       await page.getByRole("button",{name:/核对未确认表单/}).click();
       await page.getByRole("button",{name:"核对表单"}).click();
@@ -381,7 +383,7 @@ describe("工作台账号菜单", () => {
       await page.route("**/api/import/pending",route => recover ? route.fulfill({json:{sources:[]}}) : route.abort("failed"));
       await page.route("**/api/analysis/history",route => route.fulfill({json:{entries:[{id:9,title:"早期分析记录"}],hasMore:false,total:1}}));
       await page.route("**/api/analysis/detail?id=9",route => route.fulfill({json:{summary:""}}));
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
@@ -412,7 +414,7 @@ describe("工作台账号菜单", () => {
         if (++requests === 1) { await gate; return route.abort("failed"); }
         return route.fulfill({json:{day:"2019-01-08",rows:[]}});
       });
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
@@ -442,7 +444,7 @@ describe("工作台账号菜单", () => {
         ++details;
         return route.fulfill({json:{summary:"**变化**\n- 测试用历史分析正文\n- **第二条结论**"}});
       });
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       const loaded = page.waitForResponse(res => res.url().endsWith("/api/analysis/history"));
@@ -504,7 +506,7 @@ describe("工作台账号菜单", () => {
         detailCalls.push(id);
         return route.fulfill({json:{summary:id === 1 ? nineLines.join("\n") : "完整正文 " + id}});
       });
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
@@ -553,7 +555,7 @@ describe("工作台账号菜单", () => {
         if (id === "9") await gate;
         await route.fulfill({json:{summary:"记录正文 " + id}}).catch(() => {});
       });
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
@@ -574,7 +576,7 @@ describe("工作台账号菜单", () => {
     const page = await browser.newPage();
     try {
       await mockAccountApi(page,"member",false);
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号",{exact:true}).fill("member");
       await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
       const requests = [page.waitForResponse(r=>r.url().endsWith("/api/import/pending")),
@@ -615,7 +617,7 @@ describe("工作台账号菜单", () => {
           return Promise.resolve(new Response(stream,{headers:{"Content-Type":"text/event-stream"}}));
         };
       });
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号", {exact:true}).fill("member");
       await page.getByLabel("密码", {exact:true}).fill("fixturepassword");
       await page.getByRole("button",{name:"登录",exact:true}).click();
@@ -677,7 +679,7 @@ describe("工作台账号菜单", () => {
           return Promise.resolve(new Response(stream,{headers:{"Content-Type":"text/event-stream"}}));
         };
       });
-      await page.goto(url);
+      await page.goto(url + "/desktop.html");
       await page.getByLabel("账号", {exact: true}).fill("member");
       await page.getByLabel("密码", {exact: true}).fill("fixturepassword");
       await page.getByRole("button", {name: "登录", exact: true}).click();
@@ -713,7 +715,7 @@ describe("工作台账号菜单", () => {
         await page.route("**/api/report?*", route => route.fulfill({json: {...report, rows: [{
           name: metric.name, section: "其他检查", current: metric, previous: metric, delta: null, note: "未配置该项目规则，仅列原值"
         }]}}));
-        await page.goto(url);
+        await page.goto(url + "/desktop.html");
         await page.getByLabel("账号", {exact: true}).fill("member");
         await page.getByLabel("密码", {exact: true}).fill("fixturepassword");
         await page.getByRole("button", {name: "登录", exact: true}).click();
@@ -741,7 +743,7 @@ describe("工作台账号菜单", () => {
         page.on("pageerror", error => errors.push(error.message));
         try {
           const calls = await mockAccountApi(page, member, admin);
-          await page.goto(url);
+          await page.goto(url + "/desktop.html");
           const preferences = page.locator("details.login-memory");
           const toggle = preferences.locator("summary");
           assert.equal(await preferences.getAttribute("open"), null);

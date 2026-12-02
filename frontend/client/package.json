@@ -1,0 +1,27 @@
+{
+  "name": "healthykeep-client",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev:h5": "uni -p h5",
+    "dev:mp-weixin": "cross-env UNI_OUTPUT_DIR=../wechat/miniapp/generated uni -p mp-weixin",
+    "build:h5": "uni build -p h5",
+    "build:mp-weixin": "uni build -p mp-weixin --outDir ../wechat/miniapp/generated",
+    "build:app": "uni build -p app"
+  },
+  "dependencies": {
+    "@dcloudio/uni-app": "3.0.0-5030420261029002",
+    "@dcloudio/uni-app-plus": "3.0.0-5030420261029002",
+    "@dcloudio/uni-components": "3.0.0-5030420261029002",
+    "@dcloudio/uni-h5": "3.0.0-5030420261029002",
+    "@dcloudio/uni-mp-weixin": "3.0.0-5030420261029002",
+    "@noble/ciphers": "1.3.0",
+    "pdf-lib": "1.17.1",
+    "vue": "3.4.21"
+  },
+  "devDependencies": {
+    "@dcloudio/vite-plugin-uni": "3.0.0-5030420261029002",
+    "cross-env": "7.0.3",
+    "vite": "5.2.8"
+  }
+}

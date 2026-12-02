@@ -12,6 +12,7 @@ import { Capacitor } from "@capacitor/core";
 import { prepareReportFile } from "./report-compression.js";
 import {readRecord} from "./read-record.js";
 import {readRecognition} from "./recognition-stream.js";
+import { groupComparisons, formatMetric as val, formatChange, reportColumns } from "../../client/src/pages/archive/report-model.js";
 import RecognitionProgress from "./RecognitionProgress.vue";
 import ModelKeys from "./ModelKeys.vue";
 import PendingImports from "./PendingImports.vue";
@@ -272,14 +273,7 @@ const fields = [
   ["unit", "单位", "如：kg"],
   ["reference", "报告参考值", "按报告填写"],
 ];
-const groups = computed(() => {
-  const m = new Map();
-  for (const row of report.value?.rows || []) {
-    if (!m.has(row.section)) m.set(row.section, []);
-    m.get(row.section).push(row);
-  }
-  return [...m];
-});
+const groups = computed(() => groupComparisons(report.value?.rows));
 const today = () => {
   const d = new Date();
   return [
@@ -1062,7 +1056,6 @@ async function remove() {
     busy.value = false;
   }
 }
-const val = (x) => x ? (x.value ? [x.value, x.unit].filter(Boolean).join(" ") : "待补录") : "—";
 function printReport() {
   window.print();
 }
@@ -1070,6 +1063,7 @@ function printReport() {
 <template>
   <header>
     <b class="brand"><span>✚</span> HealthyKeep</b><span>家庭体检档案</span>
+    <a v-if="view === 'login' && !Capacitor.isNativePlatform()" class="mobile-entry" href="/mobile/">返回体检档案</a>
   </header>
   <main>
     <p v-if="view === 'checking'" role="status">正在检查登录状态…</p>
@@ -1201,6 +1195,7 @@ function printReport() {
           <span>· {{ isAdmin ? "管理员" : "普通用户" }}</span>
         </summary>
         <div class="account-actions">
+          <a v-if="!Capacitor.isNativePlatform()" class="quiet" href="/mobile/">返回体检档案</a>
           <button type="button" class="quiet" :disabled="busy" @click="openAccountPage('password')">修改密码</button>
           <button type="button" class="quiet" :disabled="busy" @click="openAccountPage('keys')">个人模型密钥</button>
           <button v-if="isAdmin" type="button" class="quiet" :disabled="busy" @click="openAccountPage('admin')">账号审核</button>
@@ -1276,21 +1271,12 @@ function printReport() {
             </tr></tbody>
           </table>
         </template>
-        <template v-for="[name, rows] in groups" :key="name"
+        <template v-for="{ name, rows } in groups" :key="name"
           ><h2>【{{ name }}】</h2>
           <table>
             <thead>
               <tr>
-                <th
-                  v-for="h in [
-                    '项目',
-                    '本次结果',
-                    '上次结果',
-                    '变化',
-                    '参考值',
-                  ]"
-                  :key="h"
-                >
+                <th v-for="h in reportColumns" :key="h">
                   {{ h }}
                 </th>
               </tr>
@@ -1314,12 +1300,7 @@ function printReport() {
                     @click="viewingSource = {...archiveSources.get(item.previous.sourceId), sourcePage:item.previous.sourcePage}">查看上次{{ item.previous.sourcePage ? "第 " + item.previous.sourcePage + " 页" : "原件" }}</button>
                 </td>
                 <td>
-                  {{ item.note }}
-                  {{
-                    item.delta === null
-                      ? ""
-                      : item.delta + " " + (item.current?.unit || "")
-                  }}
+                  {{ formatChange(item) }}
                   <MetricTrend @analyzed="historyRevision++"
                     :reports="reports"
                     :row="item"

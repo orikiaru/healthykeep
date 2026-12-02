@@ -1,5 +1,6 @@
 <script setup>
 import { ref, watch } from "vue";
+import { sealProviderKey } from "../../client/src/services/key-envelope.mjs";
 
 const emit = defineEmits(["change"]);
 const props = defineProps({ providers: Array, api: Function });
@@ -8,7 +9,6 @@ const keyProviders = () => [...new Set([...props.providers, "GPT"])];
 const configured = ref(null), secret = ref(""), message = ref(""), busy = ref(false);
 const secure = location.protocol === "https:" && !!crypto.subtle;
 const url = () => "/api/account/model-key?provider=" + encodeURIComponent(provider.value);
-const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 
 watch(provider, async selected => {
   secret.value = "";
@@ -28,18 +28,11 @@ async function save() {
   busy.value = true;
   message.value = "";
   const path = url();
-  const bytes = new TextEncoder().encode(secret.value);
+  const input = secret.value;
   secret.value = "";
   try {
     const {uploadKey, version} = await props.api(path, {method: "POST"});
-    const raw = Uint8Array.from(uploadKey.match(/../g), pair => parseInt(pair, 16));
-    const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"]);
-    raw.fill(0);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const encrypted = new Uint8Array(await crypto.subtle.encrypt(
-      {name: "AES-GCM", iv, additionalData: new TextEncoder().encode(provider.value)}, key, bytes
-    ));
-    const envelope = hex(iv) + hex(encrypted.slice(-16)) + hex(encrypted.slice(0, -16));
+    const envelope = sealProviderKey(uploadKey, provider.value, input, crypto.getRandomValues(new Uint8Array(12)));
     const result = await props.api(path, {
       method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify({version, envelope})
     });
@@ -49,7 +42,6 @@ async function save() {
   } catch (error) {
     message.value = error.message;
   } finally {
-    bytes.fill(0);
     busy.value = false;
   }
 }

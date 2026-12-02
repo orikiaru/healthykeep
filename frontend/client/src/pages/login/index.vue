@@ -1,0 +1,98 @@
+<template>
+  <view>
+    <BrandHeader />
+    <view class="client-main">
+      <form v-if="!checking" class="auth-panel" @submit="submit">
+        <text class="auth-title">{{ registering ? '注册账号' : '登录家庭档案' }}</text>
+        <label><text class="auth-label">账号</text><input v-model="username" class="auth-input" maxlength="80" /></label>
+        <label><text class="auth-label">密码</text><input v-model="password" class="auth-input" password maxlength="128" confirm-type="done" @confirm="submit" /></label>
+        <text v-if="registering" class="auth-note">注册后须等待管理员审核通过。</text>
+        <picker v-else :range="memoryOptions" range-key="label" :value="memoryIndex" @change="changeMemory">
+          <view class="memory"><text>本机登录偏好</text><text>{{ memoryOptions[memoryIndex].label }} ⌄</text></view>
+        </picker>
+        <view class="auth-actions">
+          <button class="client-primary" form-type="submit" :disabled="busy">{{ registering ? '提交注册' : '登录' }}</button>
+          <button class="client-quiet" :disabled="busy" @click="switchMode">{{ registering ? '返回登录' : '注册账号' }}</button>
+        </view>
+        <text v-if="message" class="auth-error">{{ message }}</text>
+      </form>
+      <view v-else class="auth-panel">正在检查登录状态…</view>
+    </view>
+  </view>
+</template>
+
+<script setup>
+import { ref, computed } from 'vue'
+import { onLoad } from '@dcloudio/uni-app'
+import BrandHeader from '../../components/BrandHeader.vue'
+import { canRememberPassword, readPreference, writePreference, forgetPassword } from '../../services/credentials.js'
+import { request, restoreSession, setSession } from '../../services/session.js'
+
+const username = ref(''), password = ref(''), mode = ref('account')
+const checking = ref(true), busy = ref(false), registering = ref(false), message = ref('')
+const memoryOptions = [
+  { value: 'account', label: '只记账号' },
+  ...(canRememberPassword() ? [{ value: 'both', label: '记住账号和密码' }] : []),
+  { value: 'none', label: '不保存' }
+]
+const memoryIndex = computed(() => Math.max(0, memoryOptions.findIndex(option => option.value === mode.value)))
+const enterArchive = () => uni.redirectTo({ url: '/pages/archive/index' })
+
+onLoad(async (query) => {
+  try {
+    if (await restoreSession()) { enterArchive(); return }
+    const preference = await readPreference()
+    mode.value = preference.mode
+    username.value = preference.username
+    password.value = preference.password
+    message.value = query?.expired ? '登录已过期，请重新登录。' : preference.warning || ''
+  } catch (failure) {
+    message.value = failure.message || '无法读取本机登录偏好。'
+  } finally {
+    checking.value = false
+  }
+})
+
+async function changeMemory(event) {
+  mode.value = memoryOptions[Number(event.detail.value)].value
+  if (mode.value !== 'both') await forgetPassword(username.value)
+}
+
+function switchMode() {
+  registering.value = !registering.value
+  password.value = message.value = ''
+}
+
+async function submit() {
+  if (busy.value) return
+  const credentials = { username: username.value.trim(), password: password.value }
+  if (!credentials.username || !credentials.password) { message.value = '请输入账号和密码。'; return }
+  busy.value = true
+  message.value = ''
+  try {
+    if (registering.value) {
+      await request('/api/auth/register', credentials)
+      switchMode()
+      message.value = '注册成功，请等待管理员审核后登录。'
+      return
+    }
+    const session = await request('/api/auth/token', credentials)
+    const sessionWarning = await setSession(session.token)
+    let warning = ''
+    try {
+      warning = await writePreference(mode.value, credentials.username, credentials.password)
+    } catch { warning = '本机无法保存登录偏好。' }
+    password.value = ''
+    enterArchive()
+    if (sessionWarning || warning) uni.showToast({ title: [sessionWarning, warning].filter(Boolean).join(' '), icon: 'none' })
+  } catch (failure) {
+    message.value = failure.message
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<style scoped>
+.memory { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 10px; color: #597168; }
+</style>

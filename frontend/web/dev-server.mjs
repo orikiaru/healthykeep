@@ -16,7 +16,8 @@ http.createServer(async(req,res)=>{
   try{
     if(!['GET','HEAD'].includes(req.method))throw Error();
     const name=decodeURIComponent(new URL(req.url,'http://localhost').pathname);
-    const file=path.resolve(root,'.'+(name==='/'?'/index.html':name));
+    const staticPath = (name === '/mobile' || name === '/mobile/') ? '/mobile/index.html' : name;
+    const file=path.resolve(root,'.'+(staticPath==='/'?'/index.html':staticPath));
     if(!file.startsWith(root+path.sep))throw Error();
     const info=await stat(file);if(!info.isFile())throw Error();
     res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Content-Length':info.size,'Cache-Control':name.startsWith('/reader/')?'private, max-age=3600':'no-store'});

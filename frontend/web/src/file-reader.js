@@ -1,8 +1,8 @@
 let library;
-function ocrLibrary() {
+function ocrLibrary(readerRoot) {
   if (!library) library = new Promise((resolve,reject) => {
     const script=document.createElement('script');
-    script.src='./reader/tesseract.min.js';
+    script.src=new URL('tesseract.min.js', readerRoot).href;
     script.onload=()=>resolve(window.Tesseract);
     script.onerror=()=>{library=null;reject(Error('本机 OCR 资源未安装'));};
     document.head.append(script);
@@ -22,16 +22,17 @@ function tableText(items) {
   }
   return lines.map(line=>line.words.sort((a,b)=>a.x-b.x).map(w=>w.text).join('  ')).join('\n');
 }
-export async function readFile(file,signal,progress) {
+export async function readFile(file,signal,progress,readerPath='./reader/') {
+  const readerRoot=new URL(readerPath, document.baseURI);
   let worker, task;
   const cancel=()=>{if(worker)worker.terminate();if(task)task.destroy();};
   signal.addEventListener('abort',cancel,{once:true});
   const ocr=async img=>{
     signal.throwIfAborted();
     if(!worker){
-      const lib=await ocrLibrary();
-      worker=await lib.createWorker('chi_sim+eng',1,{workerPath:'./reader/worker.min.js',
-        corePath:new URL('./reader', document.baseURI).href,langPath:new URL('./reader', document.baseURI).href,
+      const lib=await ocrLibrary(readerRoot);
+      worker=await lib.createWorker('chi_sim+eng',1,{workerPath:new URL('worker.min.js',readerRoot).href,
+        corePath:readerRoot.href,langPath:readerRoot.href,
         workerBlobURL:false});
       signal.throwIfAborted();
       await worker.setParameters({preserve_interword_spaces:'1'});
@@ -52,10 +53,10 @@ export async function readFile(file,signal,progress) {
         const content=await ocr(canvas);if(!content)throw Error('未识别到文字，请上传清晰的结果页');return content;
       }finally{image.close();}
     }
-    const pdfjs=await import(/* @vite-ignore */ new URL('./reader/pdf.mjs', document.baseURI).href);
-    pdfjs.GlobalWorkerOptions.workerSrc='./reader/pdf.worker.mjs';
-    task=pdfjs.getDocument({data:bytes,isEvalSupported:false,cMapUrl:'./reader/cmaps/',
-      cMapPacked:true,standardFontDataUrl:'./reader/fonts/'});
+    const pdfjs=await import(/* @vite-ignore */ new URL('pdf.mjs', readerRoot).href);
+    pdfjs.GlobalWorkerOptions.workerSrc=new URL('pdf.worker.mjs', readerRoot).href;
+    task=pdfjs.getDocument({data:bytes,isEvalSupported:false,cMapUrl:new URL('cmaps/',readerRoot).href,
+      cMapPacked:true,standardFontDataUrl:new URL('fonts/',readerRoot).href});
     const pdf=await task.promise;
     if(pdf.numPages>80)throw Error('请选择不超过 80 页的检查结果页');
     const pages=[];

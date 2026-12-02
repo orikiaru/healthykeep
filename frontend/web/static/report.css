@@ -23,7 +23,14 @@
 .account-name { overflow: hidden; text-overflow: ellipsis; }
 #metadata { overflow-wrap: anywhere; }
 .account-actions { position: absolute; top: 100%; right: 0; z-index: 3; display: grid; width: max-content; min-width: 140px; padding: 5px; background: white; border: 1px solid #d4dfda; border-radius: 6px; box-shadow: 0 4px 16px #0002; }
+.mobile-entry { margin-left: auto; color: #285747; white-space: nowrap; }
+@media (max-width: 400px) {
+  header { gap: 8px; padding-inline: 12px; }
+  .brand { font-size: 20px; white-space: nowrap; }
+}
 .account-actions button { text-align: left; }
+.account-actions a { padding: 10px 18px; border-radius: 4px; text-decoration: none; }
+.account-actions a:hover, .account-actions a:focus-visible { background: #e2ece6; }
 .account-menu summary:hover, .account-menu[open] summary, .account-actions button:hover, .account-actions button:focus-visible { background: #e2ece6; }
 @media (max-width: 560px) {
   .workspace-sections { gap: 4px; }

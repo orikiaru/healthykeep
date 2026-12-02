@@ -2,6 +2,7 @@
 __pycache__/
 instance/
 project.private.config.json
+/frontend/wechat/miniapp/generated/
 .env
 
 bin/

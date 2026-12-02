@@ -68,13 +68,14 @@ export function referenceLines(rows, x, y) {
   const lines = new Map();
   for (const [index, row] of rows.entries()) {
     for (const [label, value] of Object.entries(row.source?.values || {})) {
-      if (!lines.has(label)) lines.set(label, { label, path: "", points: [] });
+      if (!lines.has(label)) lines.set(label, { label, path: "", points: [], segments: [] });
       const line = lines.get(label);
       const previous = line.points.at(-1);
       const point = { day: row.day, sex: row.sex || "unknown", index: row.index ?? index, x: x(row.time), y: y(value), value, source: row.source };
       if (previous && previous.index === point.index - 1 && previous.sex === point.sex) {
         // Each visit keeps its reported value across its own segment.
         const middle = (previous.x + point.x) / 2;
+        line.segments.push([previous.x, previous.y, middle, previous.y], [middle, previous.y, middle, point.y], [middle, point.y, point.x, point.y]);
         line.path += " H" + middle + " V" + point.y + " H" + point.x;
       } else {
         line.path += " M" + point.x + " " + point.y;

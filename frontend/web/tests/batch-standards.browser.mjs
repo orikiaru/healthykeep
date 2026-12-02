@@ -52,7 +52,7 @@ describe("管理员批量归类", () => {
       }
       return Object.hasOwn(responses,key) ? route.fulfill({json:responses[key]}) : route.fulfill({status:404,body:"unexpected fixture request"});
     });
-    await page.goto(url);
+    await page.goto(url + "/desktop.html");
     await page.getByLabel("账号",{exact:true}).fill("member");
     await page.getByLabel("密码",{exact:true}).fill("fixturepassword");
     await page.getByRole("button",{name:"登录",exact:true}).click();

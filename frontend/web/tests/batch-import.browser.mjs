@@ -77,7 +77,7 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
       if (path === "/api/reports" && req.method() === "POST") { saves.push(req.postDataJSON()); return route.fulfill({json:{added:1,updated:0,ignored:0}}); }
       return route.fulfill({status:404,body:"Unexpected " + req.method() + " " + path});
     });
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`);
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/desktop.html`);
     await page.getByLabel("账号",{exact:true}).fill("fixture");
     await page.getByLabel("密码",{exact:true}).fill("password");
     await page.getByRole("button",{name:"登录",exact:true}).click();
@@ -162,7 +162,7 @@ test("未配置 PDF 线路仍可在本机核对整批原件", async () => {
       if (path === "/api/analysis/history") return route.fulfill({json:{entries:[],total:0}});
       return route.fulfill({status:404,body:"unexpected"});
     });
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`);
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/desktop.html`);
     await page.getByLabel("账号",{exact:true}).fill("fixture");
     await page.getByLabel("密码",{exact:true}).fill("password");
     await page.getByRole("button",{name:"登录",exact:true}).click();
@@ -216,7 +216,7 @@ test("三份 PDF 同时识别，空位自动补齐，离开后停止排队", asy
       }
       return route.fulfill({status:404,body:"unexpected"});
     });
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`);
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/desktop.html`);
     await page.getByLabel("账号",{exact:true}).fill("fixture"); await page.getByLabel("密码",{exact:true}).fill("password");
     await page.getByRole("button",{name:"登录",exact:true}).click(); await page.getByRole("button",{name:"照片 / PDF 识别录入"}).click();
     const pdf = await PDFDocument.create(); pdf.addPage();
@@ -262,7 +262,7 @@ test("流中断后先恢复草稿，删除一份后保留另一份", async () =>
       if(path==="/api/import/draft") { recognitionCalls++; const id=Number(u.searchParams.get("id")); if(id===1) return route.fulfill({status:502,body:"流中断"}); return route.fulfill({json:draft(id)}); }
       return route.fulfill({status:404,body:"unexpected"});
     });
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`);
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/desktop.html`);
     await page.getByLabel("账号",{exact:true}).fill("fixture"); await page.getByLabel("密码",{exact:true}).fill("password");
     await page.getByRole("button",{name:"登录",exact:true}).click(); await page.getByRole("button",{name:"照片 / PDF 识别录入"}).click();
     const pdf=await PDFDocument.create(); pdf.addPage(); const bytes=Buffer.from(await pdf.save());

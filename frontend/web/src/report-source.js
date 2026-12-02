@@ -10,8 +10,8 @@ export function checkedSourceFile(file) {
   return file.type ? file : new File([file], file.name, { type: mime, lastModified: file.lastModified });
 }
 
-export async function openSourcePdf(file, signal) {
-  const reader = new URL("./reader/", document.baseURI);
+export async function openSourcePdf(file, signal, readerPath = "./reader/") {
+  const reader = new URL(readerPath, document.baseURI);
   const pdfjs = await import(/* @vite-ignore */ new URL("pdf.mjs", reader).href);
   pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdf.worker.mjs", reader).href;
   const data = await file.arrayBuffer();
@@ -57,10 +57,10 @@ export async function drawSourcePage(pdf, number, maxEdge, signal) {
   }
 }
 
-async function makeThumbnail(file, signal) {
+export async function makeThumbnail(file, signal, readerPath) {
   let canvas;
   if (file.type === "application/pdf") {
-    const doc = await openSourcePdf(file, signal);
+    const doc = await openSourcePdf(file, signal, readerPath);
     try {
       canvas = await drawSourcePage(doc.pdf, 1, 320, signal);
     } finally {

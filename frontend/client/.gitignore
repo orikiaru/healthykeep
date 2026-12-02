@@ -1,0 +1,4 @@
+/dist/
+/unpackage/
+.env.local
+.env.*.local

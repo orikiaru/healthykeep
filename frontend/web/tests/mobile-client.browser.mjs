@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+import { preview } from 'vite'
+
+const require = createRequire(import.meta.url)
+const metric = value => ({ code: 'fixture-metric', name: '模拟指标', value, parsed: {kind:'number', number:Number(value)}, unit: 'U', reference: '1～8' })
+
+test('默认入口使用共享页面，指标分析须同意，历史详情按需读取，编辑和桌面工具沿用同一登录', async () => {
+  const server = await preview({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } })
+  const origin = 'http://127.0.0.1:' + server.httpServer.address().port
+  const browser = await require('playwright').chromium.launch({ channel: process.env.HK_BROWSER_CHANNEL || undefined })
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  const reports = [
+    { id: 17, day: '2024-05-02', revision: 4, visibilityVersion: 8, sex: 'unknown', sources: [], metrics: [metric('5')] },
+    { id: 16, day: '2024-05-01', revision: 1, sex: 'unknown', sources: [], metrics: [metric('3')] },
+  ]
+  const row = { section: '模拟检查', name: '模拟指标', current: reports[0].metrics[0], previous: reports[1].metrics[0], delta: '+2', note: '升高' }
+  const history = [{ id: 71, title: '模拟分析标题', createdAt: 1700000000, scope: 'metric', provider: 'GPT', throughDay: reports[0].day }]
+  const requests = [], errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  try {
+    await page.route('**/api/**', async route => {
+      const req = route.request(), url = new URL(req.url())
+      const path = url.pathname
+      const key = req.method() + ' ' + path
+      requests.push({ key, token: req.headers().authorization, body: req.postData() })
+      const fixtures = {
+        'POST /api/auth/token': { token: 'synthetic-local-session' },
+        'GET /api/archive': { member: '演示账号', admin: false, providers: ['GPT'], documentProviders: ['GPT'], reports },
+        'GET /api/report': { day: reports[0].day, previousDay: reports[1].day, rows: [row] },
+        'GET /api/import/pending': { sources: [] },
+        'GET /api/analysis/history': { entries: history, total: 1, hasMore: false },
+        'GET /api/analysis/detail': { summary: '模拟记录的完整正文' },
+        'POST /api/trend': { summary: '模拟趋势返回结果' },
+        'PUT /api/reports': { saved: true },
+      }
+      await route.fulfill(Object.hasOwn(fixtures, key) ? { json: fixtures[key] } : { status: 404, body: '模拟接口缺失' })
+    })
+    const click = label => page.getByText(label, { exact: true }).last().click()
+    await page.goto(origin)
+    await click('进入体检档案')
+    await page.locator('input:not([type=password])').first().fill('演示账号')
+    await page.locator('input[type=password]').fill('fixture-password')
+    await click('登录')
+    await click('历史趋势')
+    await page.getByText('模拟指标的历史趋势', { exact: true }).waitFor()
+    assert.ok(await page.locator('.chart .segment').count() > 0)
+    assert.equal(requests.filter(r => r.key === 'POST /api/trend').length, 0)
+    await page.locator('uni-checkbox').last().click()
+    await click('分析趋势并给出建议')
+    await page.getByText('模拟趋势返回结果').waitFor()
+    const analysis = JSON.parse(requests.find(r => r.key === 'POST /api/trend').body)
+    assert.deepEqual(analysis, { code: 'fixture-metric', throughDay: reports[0].day, provider: 'GPT', consent: true, scope: 'metric' })
+    await click('← 返回报告')
+    await page.getByText(/查看历史记录.*1/).last().click()
+    await page.getByText('模拟分析标题', { exact: true }).waitFor()
+    assert.equal(requests.filter(r => r.key === 'GET /api/analysis/detail').length, 0)
+    await page.locator('.history-item').filter({ hasText: '模拟分析标题' }).click()
+    await page.getByText('模拟记录的完整正文', { exact: true }).waitFor()
+    await page.goto(origin + '/mobile/#/pages/archive/index')
+    await click('编辑报告')
+    await page.locator('.metric-block .field').filter({ hasText: '原始结果' }).locator('input').first().fill('6')
+    await click('保存报告')
+    await page.getByText('报告已保存。', { exact: true }).waitFor()
+    const edit = JSON.parse(requests.find(r => r.key === 'PUT /api/reports').body)
+    assert.equal(edit.metrics[0].value, '6')
+    assert.equal(edit.visibilityVersion, 8)
+    await click('完整档案工具')
+    await page.waitForURL('**/desktop.html')
+    await page.locator('details.account-menu summary').waitFor()
+    assert.equal(requests.filter(r => r.key === 'POST /api/auth/token').length, 1)
+    assert.ok(requests.filter(r => r.key === 'GET /api/archive').every(r => r.token === 'Bearer synthetic-local-session'))
+    assert.deepEqual(errors, [])
+  } finally {
+    await browser.close()
+    await server.close()
+  }
+})

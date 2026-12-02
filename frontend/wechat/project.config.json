@@ -1,11 +1,11 @@
 {
   "description": "家庭体检档案",
   "compileType": "miniprogram",
-  "miniprogramRoot": "miniapp/",
+  "miniprogramRoot": "miniapp/generated/",
   "appid": "touristappid",
   "projectname": "HealthyKeep",
   "setting": {
     "es6": true,
-    "urlCheck": false
+    "urlCheck": true
   }
 }
