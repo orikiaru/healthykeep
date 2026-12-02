@@ -45,34 +45,45 @@ PASS: direct HTTP, nginx, Redis expiry and upload limits. Test services stopped.
 - 提交超限一字节的 PDF，预期 413。用当天已耗尽 12 次平台识别额度的成员提交合法 PDF，预期 429。两种情况都应观察到模型转发端的上传与识别请求数为零。
 - 生产入口另用合成 PDF 验证 TLS、上游文件解析和流式输出，单独记录结果。真实提供商按页收取解析费用。
 
-## Web 生产构建与浏览器
+## 共享网页与桌面增强工具
 
-使用 Node.js 22.12+ 和 npm。浏览器回归另需 Playwright。以下命令把浏览器测试依赖装入独立目录。
+使用 Node.js 22.12+、npm 和独立的 Playwright 安装。以下命令在仓库根目录运行。先构建当前源码，再对同一份生产产物运行浏览器用例。
 
 ```sh
+npm --prefix frontend/client ci
 npm --prefix frontend/web ci
 npm --prefix frontend/web run build
 npm install --prefix "$HOME/.cache/healthykeep-browser" --no-save playwright@1.62.1
 export NODE_PATH="$HOME/.cache/healthykeep-browser/node_modules"
 "$NODE_PATH/.bin/playwright" install chromium
-node --test frontend/web/tests/trend-references.test.mjs frontend/web/tests/keyword-proposals.test.mjs frontend/web/tests/account-menu.browser.mjs frontend/web/tests/batch-import.browser.mjs frontend/web/tests/batch-standards.browser.mjs
+
+node --test frontend/web/tests/mobile-client.browser.mjs frontend/web/tests/mobile-import.browser.mjs frontend/web/tests/mobile-standards.browser.mjs
+node --test frontend/web/tests/account-menu.browser.mjs frontend/web/tests/batch-import.browser.mjs frontend/web/tests/batch-standards.browser.mjs
+node --test frontend/web/tests/trend-references.test.mjs frontend/web/tests/keyword-proposals.test.mjs
 ```
 
-在已安装 Edge 的工作站上可设置 `HK_BROWSER_CHANNEL=msedge`，跳过 Chromium 下载。Windows PowerShell 使用 `$env:NODE_PATH` 指定包含 `playwright` 的 `node_modules` 目录，使用 `$env:HK_BROWSER_CHANNEL = 'msedge'` 选择 Edge，最后一条 Node 命令相同。
+Windows PowerShell 使用 `$env:NODE_PATH` 指定 Playwright 的 `node_modules` 目录。使用系统 Edge 时设置 `$env:HK_BROWSER_CHANNEL = 'msedge'`，然后执行上述 Node 测试命令。用例启动本机预览，拦截业务和模型请求。所有报告、账号、密钥及模型回包都使用虚构样本。
 
-- [账号菜单浏览器用例](../frontend/web/tests/account-menu.browser.mjs) 自动启动本地生产构建预览，模拟两种身份的 API 响应。普通用户和管理员各跑 320px、1440px 两种视口。验证两个页签共用一个菜单、审核入口按角色显示、Esc 恢复焦点、点外部收起、退出撤销请求，以及窄屏长账号无横向滚动。
-- 从档案进入修改密码后返回档案。从指标标准库输入搜索词后进入修改密码或审核，点取消、返回按钮或浏览器后退，回到标准库并保留搜索词。
-- [参考线用例](../frontend/web/tests/trend-references.test.mjs) 检查不同报告的参考上下限、就近补线、来源及报告原文。缺单边界、定性文字、不同单位和不同性别分别有断言。该用例的通过数量以本次运行输出为准。
+- 共享入口从首页按钮进入登录和档案，检查指标曲线、同意后才发送趋势请求、按编号查看完整历史正文、编辑版本，以及转到桌面工具时复用登录。[共享主流程用例](../frontend/web/tests/mobile-client.browser.mjs)
+- 通过真实文件选择框上传三份合成 PDF，服务并发上限设为 2，检查实际在途峰值、逐份原件字节、发送副本的两页文字和字号、核对后才写入报告。本轮一份 1,199,584 字节样本压至 63,052 字节。此数值是指定夹具的观测值，各报告的压缩率取决于字体、图片和扫描方式。[共享批量录入用例](../frontend/web/tests/mobile-import.browser.mjs)
+- 普通成员按报告性别查看标准，管理员调用 AI 获得预览，采用建议并最终确认才写入。批量用例核对只保存已勾选建议。单独验收某次 H5 编译时，可设置 `HK_STANDARDS_H5_DIR` 为独立的 H5 输出目录。[共享标准库用例](../frontend/web/tests/mobile-standards.browser.mjs)
+- 桌面增强入口为 `/desktop.html`。覆盖两种角色的账号菜单与返回、来源和档案记录、批量导入限流、标准拟合的单位和同名冲突、部分成功重试。共享的参考线和关键词纯函数分别有独立用例。[桌面账号与档案](../frontend/web/tests/account-menu.browser.mjs) · [桌面批量录入](../frontend/web/tests/batch-import.browser.mjs) · [桌面批量标准](../frontend/web/tests/batch-standards.browser.mjs) · [参考线](../frontend/web/tests/trend-references.test.mjs) · [关键词](../frontend/web/tests/keyword-proposals.test.mjs)
 
-## 微信小程序验收
+## 微信与 App 构建
 
-先运行 `node --test frontend/wechat/tests/entry.test.cjs`，检查首页入口、页面登记和预览地址选择。
+```sh
+npm --prefix frontend/client run build:mp-weixin
+node --test frontend/wechat/tests/entry.test.cjs
+npm --prefix frontend/client run build:app
+```
 
-在微信开发者工具导入 `frontend/wechat`，使用 develop 环境及本机可访问的 `https://127.0.0.1:28453` 预览 API。准备隔离测试服务和虚构账号，在工具中按本地预览需要关闭域名和证书校验。编译后检查原生首页、点击「进入体检档案」进入登录页、登录后读取档案，以及使用微信导航返回首页。记录工具版本、API 入口和每一步的实际结果；本段是验收步骤，不代表已通过。
+微信开发者工具导入 `frontend/wechat` 工程，`miniprogramRoot` 指向 `miniapp/generated/`。该目录由共享源码编译生成。用腾讯 WCC 和 WCSC 编译产物中的 WXML 与 WXSS，核对页面和组件路径可解析。入口测试同时核对页面路由、模拟器回环地址限制和合成密钥信封。本轮已完成微信 WCC/WCSC 编译。设备请求域名通过 `VITE_API_BASE_URL` 配置为有效 HTTPS 地址，并在微信后台登记合法域名。
 
-已观察到的验证：微信开发者工具 2.02.2609250 Stable 模拟器显示原生首页及登录表单，原生导航到达 `pages/archive/index`，匿名请求 WSL API 返回 401。另用虚构账号，通过同一档案页面 JS 和 Node 的 `wx.request` 适配验证登录及档案请求均返回 200，测试 token 已撤销；此项不是模拟器内登录验证。真机尚未测试。
+App 编译产物在 `frontend/client/dist/build/app`。Android、iOS 签名安装和微信真机交互仍待验证。使用虚构文件在设备上核对微信聊天文件选择、系统文档选择器、相机/相册、来源 PDF/图片预览、凭据保存及网络权限。App 当前只记账号，会话令牌只存进程内存。审核期间公网入口保持关闭。
 
-真机验收待小程序审核及正式 HTTPS 服务配置完成：在微信后台配置 request 合法域名，并在 `frontend/wechat/miniapp/config.js` 填写正式服务地址。使用虚构账号检查首页、进入档案、登录、读取和导航返回，记录机型、系统与微信版本、环境及结果。开发者工具的本地回环地址不适用于真机。
+### 本轮结果
+
+Web 生产构建的共享页面、桌面增强页面与纯函数回归合计 **39/39**，微信接口和入口回归 **3/3**。腾讯 WCC/WCSC 完成 9 个已注册页面及其组件的模板与样式编译。WSL 本机 HTTPS 已核对 `/`、`/mobile/`、`/desktop.html` 及其脚本和样式，匿名访问 `/api/archive` 返回 HTTP 401。App 资源已生成，签名安装、微信和 Android、iOS 真机验收仍待进行。
 
 ## 部署后只读检查
 
@@ -84,7 +95,7 @@ node --test frontend/web/tests/trend-references.test.mjs frontend/web/tests/keyw
 node frontend/web/tests/deployment-smoke.mjs "${HEALTHYKEEP_URL:?请设置本次发布的 Web 根地址}"
 ```
 
-[部署冒烟脚本](../frontend/web/tests/deployment-smoke.mjs) 获取首页和它实际引用的 JS、CSS，逐字节与本地构建比较，再匿名读取档案。资源一致、档案返回 401 且带 UTF-8 文本说明时通过。整个过程只发 GET 请求。
+[部署冒烟脚本](../frontend/web/tests/deployment-smoke.mjs) 获取 `/`、`/mobile/` 和 `/desktop.html`，比较前两个入口是否为同一份页面，逐字节核对两个入口构建实际引用的 JS 和 CSS，再匿名读取档案。资源一致、档案返回 401 且带 UTF-8 文本说明时通过。整个过程只发 GET 请求。
 
 在 WSL 的本地 HTTPS 入口，再用虚构账号做一次浏览器验收。进入历史目录时，网络面板的 `/api/analysis/detail` 请求数应为 0。点击第 2 条后应为 1，返回后目录保留原位置。到个人模型密钥页选择 ChatGPT，检查密钥状态接口返回 200 和输入框类型为 `password`。选择两份虚构 PDF，检查两个文件名和服务报告的并发上限；到这一步即可验证部署，无须调用外部收费模型。
 

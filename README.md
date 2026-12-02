@@ -1,6 +1,6 @@
 # HealthyKeep · 家庭体检档案
 
-HealthyKeep 提供家庭成员的体检档案。Web 和微信小程序是独立客户端，业务后端使用 C++、openidea 和 MySQL 8。服务只在 Linux 部署和回归。运行接口回归、浏览器测试和发布后只读检查，请参阅[业务回归手册](docs/testing.md)。既往验证记录见[交接记录](todo.md)。
+HealthyKeep 提供家庭成员的体检档案。网页默认入口、微信小程序和 App 使用同一个 Vue 3 uni-app 客户端，业务后端使用 C++、openidea 和 MySQL 8。服务只在 Linux 部署和回归。运行接口回归、浏览器测试和发布后只读检查，请参阅[业务回归手册](docs/testing.md)。既往验证记录见[交接记录](todo.md)。
 
 ## 构建与数据库初始化
 
@@ -28,7 +28,7 @@ done
 
 ## 账号与管理员
 
-成员使用账号和密码注册，注册后须等待管理员审核通过才能登录。登录后令牌保存在 Redis，每次访问通过 GETEX 滑动续期（默认 30 分钟），并核对 MySQL 中的账号状态、随机盐和会话版本；空库重建后需重新登录。退出时撤销当前令牌，修改密码后所有会话失效，须重新登录。部署初始化时，先通过注册 API 创建待审核账号，再由部署管理员通过私有数据库连接按该用户名条件更新 `accounts` 的 `status` 和 `is_admin`。操作前先核对该用户名仅对应目标账号，执行后确认恰好一行受影响；不要提交真实账号名或连接凭据。管理员在 Web 的账号审核页面通过或拒绝新注册用户。公网试用使用 HTTP，传输未加密，妥善保管账号密码，不要将凭据或个人报告提交到仓库。 Web 登录默认只记账号，也可选择不保存或记住账号和密码。选择记住密码时，浏览器使用不可导出的 Web Crypto 密钥加密并存入 IndexedDB；令牌与账密偏好独立。HTTPS 下令牌同样加密保存，当前 HTTP 试用入口将令牌存放在同源 IndexedDB，每次操作仍由 Redis 校验。HTTP 下记住密码会降级为只记账号。浏览器禁用存储时，登录状态仅在当前页面有效；改密后清除已保存的旧密码。
+成员使用账号和密码注册，注册后须等待管理员审核通过才能登录。登录后令牌保存在 Redis，每次访问通过 GETEX 滑动续期（默认 30 分钟），并核对 MySQL 中的账号状态、随机盐和会话版本；空库重建后需重新登录。退出时撤销当前令牌，修改密码后所有会话失效，须重新登录。部署初始化时，先通过注册 API 创建待审核账号，再由部署管理员通过私有数据库连接按该用户名条件更新 `accounts` 的 `status` 和 `is_admin`。操作前先核对该用户名仅对应目标账号，执行后确认恰好一行受影响；不要提交真实账号名或连接凭据。管理员在账号菜单的「账号审核」页面通过或拒绝注册申请。审核期间公网试用入口已关闭。浏览器登录默认只记账号，也可选择不保存或记住账号和密码。选择记住密码时，浏览器使用不可导出的 Web Crypto 密钥加密并存入 IndexedDB；令牌与账密偏好独立。HTTPS 下令牌同样加密保存，使用本机 HTTP 开发入口时，令牌存放在同源 IndexedDB，每次操作仍由 Redis 校验。HTTP 下记住密码会降级为只记账号。浏览器禁用存储时，登录状态仅在当前页面有效；改密后清除已保存的旧密码。
 
 ## 本地运行
 
@@ -41,16 +41,17 @@ done
 先构建 Vue 页面，再启动独立 Web 静态资源和同源转发服务：
 
 ```sh
+npm --prefix frontend/client ci
 npm --prefix frontend/web ci
 npm --prefix frontend/web run build
 node frontend/web/dev-server.mjs
 ```
 
-浏览器打开 http://127.0.0.1:8765。该开发服务默认监听本机 8765，把 `/api/` 转发到本机 8766；可分别通过 `HEALTHYKEEP_WEB_PORT` 和 `HEALTHYKEEP_API_PORT` 调整。生产环境应部署 `frontend/web/dist` 静态资源（参见 `frontend/web/nginx.conf.example`），由 Web 入口把 `/api/` 转发至业务服务。Linux 的 HTTP 17011 试用入口在审核期间已停止，业务 HTTP、MySQL 和 Redis 都仅监听回环地址。微信小程序位于 `frontend/wechat`，使用原生首页，通过「进入体检档案」进入登录和档案页面，微信导航返回首页。开发者工具的 develop 环境使用本地预览 API `https://127.0.0.1:28453`，需要本机提供该 HTTPS 入口。真机接入待审核及配置：在微信后台设置 request 合法 HTTPS 域名，并在 `frontend/wechat/miniapp/config.js` 中填入正式服务地址；真机验证尚未完成。
+浏览器打开 http://127.0.0.1:8765。该开发服务默认监听本机 8765，把 `/api/` 转发到本机 8766；可分别通过 `HEALTHYKEEP_WEB_PORT` 和 `HEALTHYKEEP_API_PORT` 调整。生产环境应部署 `frontend/web/dist` 静态资源（参见 `frontend/web/nginx.conf.example`），由 Web 入口把 `/api/` 转发至业务服务。Linux 的 HTTP 17011 试用入口在审核期间已停止，业务 HTTP、MySQL 和 Redis 都仅监听回环地址。`/` 和 `/mobile/` 打开同一个跨端页面，`/desktop.html` 打开桌面增强工具。微信开发者工具导入 `frontend/wechat`。正式设备访问通过构建时的 `VITE_API_BASE_URL` 指向有效的 HTTPS 服务，微信后台还需配置 request 合法域名。审核期间公网入口仍关闭，真机验证尚未完成。
 
 ## 模型转发
 
-体检档案和指标标准库共用右上角的账号菜单。点击「用户名 · 角色」可以修改密码或退出，管理员还可以审核账号。从标准库进入账号设置后返回，会保留原来的筛选和编辑内容。
+档案页右上角显示账号和角色。账号菜单提供改密、个人模型密钥和退出功能，管理员还可审核账号。
 
 已审核成员可浏览按大分组组织的小项目。管理员可创建标准、追加或撤回自定义关键词。已存报告再次打开时会按当前规则匹配，明细保留医院的原始项目名、数值、单位和参考范围。
 
@@ -141,9 +142,22 @@ Web 可一次选择多份 PDF，并发上传和识别并显示各自进度，队
 每个指标可以展开截至所选日期的历史曲线和原值表。趋势分析有三个范围：默认仅当前指标历史；可加上所选日期同一导入文件的指标；或加上所选日期整份报告的指标。切换范围或日期会重置同意，发送前预览日期、项目名、原值、单位和参考范围，不发送文件或 ID。服务器从本人的记录构造输入；提示词要求说明偏离可能的影响，区分指标本身影响与可能提示的情况，结合程度和持续时间作有条件的描述。按成员、模型、提示词和数据内容缓存，同一输入重复查看可复用结果。
 
 
-## 原生应用构建
+## 一套 Vue 客户端
 
-在 `frontend/web` 目录设置 `VITE_API_BASE_URL` 为业务服务的 HTTPS 根地址，然后运行 `npm run build`。首次执行 `npx cap add android` 或 `npx cap add ios`，以后每次构建后运行 `npx cap sync`，再分别用 Android Studio 或 macOS 上的 Xcode 打开原生工程。原生应用启用了 Capacitor HTTP，API 地址需要设备可访问且证书有效。Android、iOS 构建及设备访问尚待验证。开发时也可运行 `npm run dev`（默认 8765，代理 8766）；端口已占用时会报错。
+`frontend/client` 使用 Vue 3 与 uni-app 编译网页、微信小程序和 Android、iOS 打包资源。首页的「进入体检档案」打开登录或已登录档案。手工录入、照片和批量 PDF、草稿核对、报告原件预览、历史趋势和 AI 分析、历史目录、标准库、账号审核及个人模型密钥都在共享客户端。标准库写入与账号审核由服务端核对管理员身份。
 
+- **网页**　默认入口 `/` 和 `/mobile/` 指向同一份 H5 构建。浏览器可本地 OCR 核对文字，在新窗口预览来源文件。桌面增强工具位于 `/desktop.html`，与默认页复用同源登录。
+- **微信**　通过微信聊天文件选择器选择 PDF，通过相机或相册选择照片，使用微信文档和图片预览。支持加密存储的微信版本能记密码并恢复登录。个人主体使用编译出的原生小程序页面。
+- **Android / iOS**　App 调用系统文档选择器、相机或相册，并通过设备文档和图片预览打开来源。现阶段可只记账号或不保存，令牌保存在本次进程内存。微信和 App 可将报告原件提交文档模型，收到草稿后人工核对。
+
+```sh
+npm --prefix frontend/client ci
+npm --prefix frontend/web ci
+npm --prefix frontend/web run build
+npm --prefix frontend/client run build:mp-weixin
+npm --prefix frontend/client run build:app
+```
+
+Web 构建将 H5 和桌面工具一起放入 `frontend/web/dist`。微信代码生成至 `frontend/wechat/miniapp/generated`，微信开发者工具导入 `frontend/wechat`。App 资源生成至 `frontend/client/dist/build/app`，签名、安装和设备验收仍需在 Android、iOS 设备完成。既有 Capacitor 工程保留给历史壳工程使用。正式设备通过构建时的 `VITE_API_BASE_URL` 访问证书有效的 HTTPS 业务服务，微信后台还需设置合法域名。构建与验收步骤见[业务回归手册](docs/testing.md)。
 
 业务 API 成功时返回 JSON 对象；错误以 HTTP 状态码和 UTF-8 纯文本说明返回。
