@@ -803,7 +803,7 @@ describe("工作台账号菜单", () => {
           const stream = new ReadableStream({start(controller) {
             const encoder = new TextEncoder();
             window.sendProgress = (event, payload) => controller.enqueue(encoder.encode("event: " + event + "\ndata: " + JSON.stringify(payload) + "\n\n"));
-            window.sendProgress("progress", {round:1,phase:"waiting"});
+            window.sendProgress("progress", {round:2,parallel:true,phase:"waiting"});
           }});
           return Promise.resolve(new Response(stream,{headers:{"Content-Type":"text/event-stream"}}));
         };
@@ -820,9 +820,9 @@ describe("工作台账号菜单", () => {
       const progress = page.getByRole("progressbar", {name: "正在等待比对结果"});
       await progress.waitFor();
       await page.getByRole("timer").filter({hasText: /已等待 [1-9]\d* 秒/}).waitFor();
-      await page.getByText("第 1 轮识别 · 等待模型输出").waitFor();
-      await page.evaluate(() => window.sendProgress("progress",{round:2,phase:"output",chunks:8}));
-      await page.getByText("第 2 轮识别 · 模型正在输出").waitFor();
+      await page.getByText("前两轮并行识别 · 等待模型输出").waitFor();
+      await page.evaluate(() => window.sendProgress("progress",{round:2,parallel:true,phase:"output",chunks:8}));
+      await page.getByText("前两轮并行识别 · 模型正在输出").waitFor();
       await page.getByText(/已收到 8 个输出片段/).waitFor();
       await page.evaluate(() => window.sendProgress("result",{day:"2025-01-01",sex:"unknown",attempts:2,metrics:[{name:"体重",value:"60",unit:"kg",reference:""}]}));
       await page.getByText(/已完成 2 次识别/).waitFor();

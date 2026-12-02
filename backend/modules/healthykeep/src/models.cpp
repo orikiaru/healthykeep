@@ -363,7 +363,7 @@ OI::RpcData::ImportResult ModelService::Reconcile(const std::vector<DraftPass>& 
 	return stResult;
 }
 
-OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType, const std::vector<std::string>& vConflicts, std::shared_ptr<RecognitionProgress> pProgress, std::string* pFileId)
+OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType, const std::vector<std::string>& vConflicts, std::shared_ptr<RecognitionProgress> pProgress, std::string* pFileId, std::optional<OI::Coro::TaskResult<std::string>>* pUpload)
 {
 	auto& stManager = ArchiveMgr::Instance();
 	OI::RpcData::ChatCompletionRequest stBody;
@@ -450,21 +450,29 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 	std::exception_ptr pFailure;
 	try
 	{
-		if (pFileId && pFileId->empty())
+		if (pUpload)
 		{
-			if (pProgress)
+			if (!pUpload->has_value())
 			{
-				pProgress->Parsing();
+				if (pProgress)
+				{
+					pProgress->Parsing();
+				}
+				pUpload->emplace(UploadDeepSeekPdf(DeepSeekFilesUrl(stRoute.bPersonal), stRoute.sApiKey, sSource));
 			}
-			*pFileId = co_await UploadDeepSeekPdf(DeepSeekFilesUrl(stRoute.bPersonal), stRoute.sApiKey, sSource);
+			const auto sUploadedId = co_await pUpload->value();
+			if (pFileId->empty())
+			{
+				*pFileId = sUploadedId;
+				if (pProgress)
+				{
+					pProgress->Round(2);
+				}
+			}
 			RequestError::Check(!pProgress || !pProgress->WorkCancelled(), 499, "识别已取消");
 			auto& stContent = stPayload["messages"][1]["content"];
 			stContent[stContent.size() - 1]["file_id"] = *pFileId;
 			RequestError::Check(stRequest.SetJson(stPayload) == OI_OK, 500, "文件请求编码失败");
-			if (pProgress)
-			{
-				pProgress->Round(1);
-			}
 		}
 		co_return co_await SendModel(stRoute, stRequest, pProgress);
 	}
@@ -495,7 +503,7 @@ OI::Coro::TaskResult<std::string> ModelService::SendModel(const ModelRoute& stRo
 	stOptions.iTimeoutMilliseconds = pProgress ? 300000 : 75000;
 	stOptions.sCaFile = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_CA");
 	auto stResponse = co_await OI::Http::Client::SendUrl(sUrl, stRequest, stOptions);
-	RequestError::Check(!pProgress || !pProgress->Idle(), 504, "连续 100 秒未收到模型输出");
+	RequestError::Check(!pSink || !pSink->Idle(), 504, "连续 100 秒未收到模型输出");
 	RequestError::Check(stResponse.iCode != OI_ERR_TIMEOUT, 504, pProgress ? "本轮模型识别超过 5 分钟" : "模型响应超时");
 	RequestError::Check(stResponse.iCode == OI_OK, 502, "模型连接失败");
 	if (stResponse.iStatus != 200)
@@ -534,7 +542,8 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 	std::vector<DraftPass> vPasses;
 	std::vector<std::string> vConflicts;
 	std::string sDay = ReportDate::Today();
-	for (int32_t iAttempt = 1; iAttempt <= 3; ++iAttempt)
+	std::optional<OI::Coro::TaskResult<std::string>> stUpload;
+	for (int32_t iAttempt : {2, 3})
 	{
 		if (pProgress)
 		{
@@ -545,19 +554,29 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 		{
 			sInstruction += "\n" + PromptText(m_stPrompts.vConflictReview);
 		}
-		auto sAnswer = co_await RequestModel(iMemberId, sDay, true, stRoute, sInstruction, sSource, sMimeType, vConflicts, pProgress, pFileId);
+		const int32_t iCalls = iAttempt == 2 ? 2 : 1;
+		std::vector<OI::Coro::TaskResult<std::string>> vTasks;
+		vTasks.reserve(iCalls);
+		for (int32_t iCall = 0; iCall < iCalls; ++iCall)
+		{
+			vTasks.push_back(RequestModel(iMemberId, sDay, true, stRoute, sInstruction, sSource, sMimeType, vConflicts, pProgress, pFileId, pFileId ? &stUpload : nullptr));
+		}
+		auto vAnswers = co_await OI::Coro::WhenAll(std::move(vTasks));
 		if (pProgress)
 		{
 			pProgress->Compare();
 		}
-		try
+		for (auto& sAnswer : vAnswers)
 		{
-			const auto* pBaseline = vConflicts.empty() ? nullptr : &vPasses.front();
-			vPasses.push_back(ValidateDraft(sAnswer, pBaseline, vConflicts, sMimeType == "application/pdf"));
-		}
-		catch (const std::exception&)
-		{
-			continue;
+			try
+			{
+				const auto* pBaseline = vConflicts.empty() ? nullptr : &vPasses.front();
+				vPasses.push_back(ValidateDraft(std::move(sAnswer), pBaseline, vConflicts, sMimeType == "application/pdf"));
+			}
+			catch (const std::exception&)
+			{
+				continue;
+			}
 		}
 		if (vPasses.size() >= 2)
 		{

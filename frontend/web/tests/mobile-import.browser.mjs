@@ -52,7 +52,7 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
     inputs.set(id, {bytes:Buffer.concat(chunks), type:req.headers['content-type'], consent:url.searchParams.get('consent')})
     active++; peak = Math.max(peak, active)
     res.writeHead(200, {'Content-Type':'text/event-stream'})
-    const progress = {round:source.name === 'scan.png' ? 2 : 1,phase:'output',chunks:3}
+    const progress = {round:source.name === 'scan.png' ? 3 : 2,parallel:source.name !== 'scan.png',phase:'output',chunks:3}
     res.write('event: progress\ndata: ' + JSON.stringify(progress) + '\n\n')
     await overlap
     active--
@@ -137,9 +137,9 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
     assert.equal(await page.locator('.file-card').count(),4)
     assert.equal(sources.size, 0); assert.equal(inputs.size, 0)
     await page.getByText(/同意将所选原件/).click(); await click('开始批量识别')
-    for (const [name,round] of [['large.pdf',1],['scan.png',2]]) {
+    for (const [name,label] of [['large.pdf','前两轮并行识别'],['scan.png','第 3 轮复核']]) {
       const meter = page.locator('.file-card').filter({hasText:name}).locator('.ai-progress')
-      await meter.getByText('第 ' + round + ' 轮识别 · 模型正在输出').waitFor({timeout:12000})
+      await meter.getByText(label + ' · 模型正在输出').waitFor({timeout:12000})
       assert.ok(await meter.locator('.track').isVisible())
       await meter.getByText(/已等待 [1-9]\d* 秒/).waitFor({timeout:4000})
     }

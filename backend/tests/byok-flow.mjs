@@ -80,7 +80,8 @@ let gptDuplicateFixture = false;
 let releaseDraft;
 let uploadCount = 0, deleteCount = 0, pdfRounds = 0, imageRounds = 0, rejectChat = false;
 const compatibleCalls = [];
-let downgradeDuringRound = false;
+let downgradeCalls = 0, releaseDowngrade;
+let downgradeGate, idleCalls = 0;
 let rejectPersonalCall = false, rejectPlatformCall = false;
 const personalSecrets = Object.fromEntries(["RouteA", "RouteB"].map(route => [route, "personal-" + randomBytes(24).toString("hex")]));
 const gatewaySecrets = Object.fromEntries(["RouteA", "RouteB"].map(route => [route, "gateway-" + randomBytes(24).toString("hex")]));
@@ -97,9 +98,16 @@ const upstream = https.createServer({
     const expected = kind === "personal" ? personalSecrets[route] : gatewaySecrets[route];
     assert.ok(req.headers.authorization === "Bearer " + expected, "wrong route or credential source");
     compatibleCalls.push(route + "/" + kind);
-    if (downgradeDuringRound && kind === "platform") {
-      downgradeDuringRound = false;
-      await review("service_only");
+    if (releaseDowngrade && kind === "platform") {
+      const round = ++downgradeCalls;
+      if (round === 2) {
+        await review("service_only");
+        releaseDowngrade();
+      }
+      await downgradeGate;
+      const content = JSON.stringify({day:"2025-01-01",sex:"unknown",metrics:[{name:"体重",value:String(60 + round),unit:"kg",reference:""}]});
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify({choices:[{message:{content}}]}));
     }
     if (rejectPlatformCall && kind === "platform") {
       res.writeHead(429, {"Content-Type":"application/problem+json"});
@@ -198,12 +206,20 @@ const upstream = https.createServer({
     assert.equal(input.thinking, undefined);
   }
   const text = input.messages.at(-1).content;
-  if (input.stream && text === "idle-fixture") return;
+  if (input.stream && text === "idle-fixture") {
+    if (++idleCalls === 1) return;
+    res.writeHead(200, {"Content-Type": "text/event-stream"});
+    for (let tick = 0; tick < 7; ++tick) {
+      res.write('data: {"choices":[{"delta":{"reasoning_content":"fixture"}}]}\n\n');
+      await new Promise(resolve => setTimeout(resolve, 15000));
+    }
+    return res.end('data: {"choices":[{"delta":{"content":"{}"}}]}\n\ndata: [DONE]\n\n');
+  }
   if (input.stream && !text.startsWith("error")) {
-    ++streamRound;
+    const round = ++streamRound;
     res.writeHead(200, {"Content-Type": "text/event-stream"});
     res.write('data: {"choices":[{"delta":{"reasoning_content":"private scratch"}}]}\r\n\r\n');
-    if (streamRound === 1) {
+    if (round === 1) {
       await firstOutputSeen;
       // Cross the old 75-second deadline while the model is producing deltas.
       for (let tick = 0; tick < 4; ++tick) {
@@ -212,7 +228,7 @@ const upstream = https.createServer({
       }
     }
     const answer = JSON.stringify({day:"2025-01-01",sex:"unknown",
-      metrics:[{name:"体重",value:streamRound === 2 ? "61" : "60",unit:"kg",reference:""}]});
+      metrics:[{name:"体重",value:round === 2 ? "61" : "60",unit:"kg",reference:""}]});
     const event = JSON.stringify({choices:[{delta:{content:answer}}]});
     res.write("da");
     res.end("ta: " + event + "\n\ndata: [DONE]\n\n");
@@ -279,7 +295,7 @@ try {
   await call("DELETE", keyPath + "RouteA", other);
   await routeDraft("RouteA", other, 403);
   assert.deepEqual((await getArchive()).providers, []);
-  assert.deepEqual(compatibleCalls, Array(3).fill("RouteA/personal"));
+  assert.deepEqual(compatibleCalls, Array(4).fill("RouteA/personal"));
   assert.equal(sql("SELECT COUNT(*) FROM model_route_usage WHERE member=" + fixtureMember), "0");
   await setRouteKey("RouteA", owner);
   await setRouteKey("RouteA", other);
@@ -311,11 +327,12 @@ try {
   rejectPlatformCall = false;
   assert.ok(!rejectedPlatform.text.includes(gatewaySecrets.RouteB), "gateway failure leaked credential");
   assert.equal(sql("SELECT COALESCE(SUM(count),0) FROM model_route_usage WHERE member=" + fixtureMember + " AND provider='RouteB'"), "0", "failed gateway call must refund quota");
-  compatibleCalls.length = 3;
-  downgradeDuringRound = true;
+  compatibleCalls.length = 0;
+  downgradeGate = new Promise(resolve => { releaseDowngrade = resolve; });
   await routeDraft("RouteA", other, 403);
-  assert.deepEqual(compatibleCalls.slice(3), ["RouteA/platform"]);
-  assert.equal(sql("SELECT count FROM model_route_usage WHERE member=" + fixtureMember + " AND provider='RouteA'"), "1");
+  releaseDowngrade = undefined;
+  assert.deepEqual(compatibleCalls, ["RouteA/platform", "RouteA/platform"]);
+  assert.equal(sql("SELECT count FROM model_route_usage WHERE member=" + fixtureMember + " AND provider='RouteA'"), "2");
   await review("approved");
   const routes = (await call("GET", "/api/archive", other)).data();
   assert.ok(routes.providers.includes("RouteA") && routes.providers.includes("RouteB"));
@@ -615,6 +632,7 @@ try {
     headers:{Accept:"text/event-stream",Authorization:"Bearer " + refreshed,"Content-Type":"application/json"},
     body:JSON.stringify({provider:"GPT",consent:true,text:"idle-fixture"}), signal:AbortSignal.timeout(125000)});
   const idleEvents = await idle.text();
+  assert.equal(idleCalls, 2);
   assert.match(idleEvents, /"status":504/);
   assert.match(idleEvents, /连续 100 秒/);
   await draft("timeout", 504, await login(admin));

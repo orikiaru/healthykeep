@@ -3,7 +3,7 @@
 #include "oi_http_json.h"
 #include <cstdio>
 
-OI::Coro::TaskResult<std::string> ModelService::UploadDeepSeekPdf(const std::string& sUrl, const std::string& sKey, const std::string& sFile)
+OI::Coro::TaskResult<std::string> ModelService::UploadDeepSeekPdf(std::string sUrl, const std::string& sKey, const std::string& sFile)
 {
 	RequestError::Check(sUrl.starts_with("https://") && !sKey.empty(), 503, "文件线路需要 HTTPS 和有效密钥");
 	OI::Http::Request stRequest;

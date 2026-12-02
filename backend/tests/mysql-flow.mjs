@@ -585,8 +585,8 @@ async function verifyParallelImports() {
   const first = Promise.all(sources.slice(0,3).map(recognize));
   try {
     const deadline = Date.now() + 6000;
-    while (parallelCalls < 3 && Date.now() < deadline) await delay(25);
-    assert.equal(parallelCalls,3,'three distinct original files should reach the provider together');
+    while (parallelCalls < 6 && Date.now() < deadline) await delay(25);
+    assert.equal(parallelCalls,6,'both passes of each of three files must arrive before any response');
     const busy = await recognize(sources[3]);
     assert.equal(busy.status,503);
     assert.equal(busy.headers.get('x-healthykeep-import-busy'),'1');

@@ -15,6 +15,7 @@
 #include "oi_rpcdata_modelpromptconfig.h"
 #include <atomic>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,7 +39,7 @@ class ModelService
   private:
 	static std::string DeepSeekFilesUrl(bool bPersonal);
 	static OI::Coro::TaskResult<std::string> SendModel(const ModelRoute& stRoute, OI::Http::Request& stRequest, std::shared_ptr<RecognitionProgress> pProgress);
-	static OI::Coro::TaskResult<std::string> UploadDeepSeekPdf(const std::string& sUrl, const std::string& sKey, const std::string& sFile);
+	static OI::Coro::TaskResult<std::string> UploadDeepSeekPdf(std::string sUrl, const std::string& sKey, const std::string& sFile);
 	static OI::Coro::Task DeleteDeepSeekPdf(std::string sUrl, const std::string& sKey);
 	struct DraftPass
 	{
@@ -49,7 +50,7 @@ class ModelService
 	static DraftPass ValidateDraft(std::string sText, const DraftPass* pBaseline, const std::vector<std::string>& vConflicts, bool bPdf);
 	static Json::Value DecodeModelObject(std::string sText);
 	static OI::RpcData::ImportResult Reconcile(const std::vector<DraftPass>& vPasses, std::vector<std::string>& vConflicts, bool bPdf);
-	static OI::Coro::TaskResult<std::string> RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType = {}, const std::vector<std::string>& vConflicts = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pFileId = nullptr);
+	static OI::Coro::TaskResult<std::string> RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType = {}, const std::vector<std::string>& vConflicts = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pFileId = nullptr, std::optional<OI::Coro::TaskResult<std::string>>* pUpload = nullptr);
 	static OI::Coro::TaskResult<OI::RpcData::ImportResult> Import(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sSource, const std::string& sMimeType, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pFileId = nullptr);
 	enum class AnalysisMode
 	{

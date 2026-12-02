@@ -35,3 +35,7 @@ ip = "127.0.0.1"
 port = "16379"
 type = "tcp"
 timeout_ms = 3000
+
+[HttpClientPool]
+# Three simultaneous imports, two independent model calls per import.
+max_connections_per_server = 6

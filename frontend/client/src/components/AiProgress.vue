@@ -14,6 +14,7 @@ const label = computed(() => {
   if (!props.state) return '正在识别，等待结果'
   if (props.state.phase === 'parsing') return 'DeepSeek 正在接收并解析 PDF'
   const phase = { waiting: '等待模型输出', output: '模型正在输出', compare: '正在核对结果' }[props.state.phase] || '处理中'
+  if (props.state.parallel) return '前两轮并行识别 · ' + phase
   return props.state.round ? (props.state.round === 3 ? '第 3 轮复核' : '第 ' + props.state.round + ' 轮识别') + ' · ' + phase : phase
 })
 let timer

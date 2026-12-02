@@ -27,24 +27,21 @@ void RecognitionProgress::Round(int iRound)
 	m_iRound = iRound;
 	m_iOutputChunks = 0;
 	m_stPublished = {};
-	m_bIdle = false;
-	m_stActivity = Clock::now();
 	Json::Value stState;
 	stState["round"] = iRound;
+	stState["parallel"] = m_iRound == 2;
 	stState["phase"] = "waiting";
 	Event("progress", stState);
 }
 
-void RecognitionProgress::Attach(const std::shared_ptr<OI::Http::BodySink>& pSink)
+void RecognitionProgress::Attach(const std::shared_ptr<ModelStreamSink>& pSink)
 {
-	m_pUpstream = pSink;
-	m_stActivity = Clock::now();
+	m_vUpstreams.push_back(pSink);
 }
 
 void RecognitionProgress::Output()
 {
 	const auto stNow = Clock::now();
-	m_stActivity = stNow;
 	++m_iOutputChunks;
 	if (stNow - m_stPublished < std::chrono::seconds(1))
 	{
@@ -53,6 +50,7 @@ void RecognitionProgress::Output()
 	m_stPublished = stNow;
 	Json::Value stState;
 	stState["round"] = m_iRound;
+	stState["parallel"] = m_iRound == 2;
 	stState["phase"] = "output";
 	stState["chunks"] = m_iOutputChunks;
 	Event("progress", stState);
@@ -60,21 +58,30 @@ void RecognitionProgress::Output()
 
 void RecognitionProgress::CheckActivity()
 {
-	if (auto pSink = m_pUpstream.lock())
+	for (const auto& pUpstream : m_vUpstreams)
 	{
-		m_bIdle = Clock::now() - m_stActivity >= std::chrono::seconds(100);
-		if (m_bIdle || WorkCancelled())
+		if (auto pSink = pUpstream.lock())
 		{
-			pSink->Cancel();
+			pSink->CheckActivity(WorkCancelled());
 		}
+	}
+}
+
+void ModelStreamSink::CheckActivity(bool bCancelled)
+{
+	m_bIdle = Clock::now() - m_stActivity >= std::chrono::seconds(100);
+	if (m_bIdle || bCancelled)
+	{
+		Cancel();
 	}
 }
 
 void RecognitionProgress::Compare()
 {
-	m_pUpstream.reset();
+	m_vUpstreams.clear();
 	Json::Value stState;
 	stState["round"] = m_iRound;
+	stState["parallel"] = m_iRound == 2;
 	stState["phase"] = "compare";
 	Event("progress", stState);
 }
@@ -91,6 +98,7 @@ void RecognitionProgress::Fail(int iCode, const std::string& sMessage)
 	stError["status"] = iCode;
 	stError["message"] = sMessage;
 	stError["round"] = m_iRound;
+	stError["parallel"] = m_iRound == 2;
 	Event("error", stError);
 	m_bDone = true;
 }
@@ -160,6 +168,7 @@ int32_t ModelStreamSink::Dispatch()
 	}
 	if ((stContent.isString() && !stContent.asString().empty()) || (stDelta["reasoning_content"].isString() && !stDelta["reasoning_content"].asString().empty()))
 	{
+		m_stActivity = Clock::now();
 		m_pProgress->Output();
 	}
 	return OI_OK;

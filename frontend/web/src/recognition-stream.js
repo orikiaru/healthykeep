@@ -26,7 +26,7 @@ export async function readRecognition(response, onProgress) {
             const parsed = JSON.parse(message);
             message = parsed.error?.message || parsed.message || message;
           } catch {}
-          throw Error((data.round ? "第 " + data.round + " 轮：" : "") + message);
+          throw Error((data.parallel ? "前两轮并行识别：" : data.round ? "第 " + data.round + " 轮：" : "") + message);
         }
       }
       if (done) throw Error("识别连接已结束，未收到完整结果。");

@@ -15,7 +15,9 @@ const label = computed(() => {
   }
   if (!props.state) return "正在连接识别服务";
   if (props.state.phase === "parsing") return "DeepSeek 正在接收并解析 PDF";
-  const round = props.state.round === 3 ? "第 3 轮复核" : "第 " + props.state.round + " 轮识别";
+  let round = "第 " + props.state.round + " 轮识别";
+  if (props.state.parallel) round = "前两轮并行识别";
+  if (props.state.round === 3) round = "第 3 轮复核";
   return round + " · " + ({waiting: "等待模型输出", output: "模型正在输出", compare: "正在核对结果"}[props.state.phase] || "处理中");
 });
 let timer;
