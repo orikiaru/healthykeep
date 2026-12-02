@@ -11,6 +11,7 @@ import {
 import { Capacitor } from "@capacitor/core";
 import { prepareReportFile } from "./report-compression.js";
 import {readRecord} from "./read-record.js";
+import { deviceOrigin, isBasicRequest } from "../../client/src/services/origin.mjs";
 import {readRecognition} from "./recognition-stream.js";
 import { groupComparisons, formatMetric as val, formatChange, reportColumns } from "../../client/src/pages/archive/report-model.js";
 import RecognitionProgress from "./RecognitionProgress.vue";
@@ -285,11 +286,15 @@ const today = () => {
   ].join("-");
 };
 function endpoint(path) {
-  if (Capacitor.isNativePlatform() && !/^https:\/\//i.test(base))
-    throw Error("请在构建时配置 HTTPS API 地址");
-  return base.replace(/\/$/, "") + path;
+  return (base || Capacitor.isNativePlatform() ? deviceOrigin(base) : "") + path;
 }
 async function api(path, options = {}, responseType = "json") {
+  if (isBasicRequest(path) && !options.signal) {
+    return readRecord((url, request) => sendRequest(url, request, responseType), path, undefined, options);
+  }
+  return sendRequest(path, options, responseType);
+}
+async function sendRequest(path, options, responseType) {
   const token = access.value;
   const res = await fetch(endpoint(path), {
     cache: "no-store",

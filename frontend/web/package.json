@@ -6,8 +6,7 @@
     "prepare-mobile": "npm --prefix ../client run build:h5 && node scripts/stage-mobile.mjs",
     "predev": "npm run prepare-mobile",
     "dev": "vite",
-    "prebuild": "npm run prepare-mobile",
-    "build": "npm run prepare-reader && vite build",
+    "build": "node ../build.mjs web",
     "preview": "vite preview"
   },
   "dependencies": {

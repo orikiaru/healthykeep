@@ -1,5 +1,7 @@
-const storageKey = "healthykeep.remember";
-const dbName = "healthykeep.credentials";
+import { apiStorageKey } from "../../client/src/services/origin.mjs";
+
+const storageKey = apiStorageKey("healthykeep.remember");
+const dbName = apiStorageKey("healthykeep.credentials");
 function openDb() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(dbName, 1);

@@ -5,9 +5,9 @@
   "scripts": {
     "dev:h5": "uni -p h5",
     "dev:mp-weixin": "cross-env UNI_OUTPUT_DIR=../wechat/miniapp/generated uni -p mp-weixin",
-    "build:h5": "uni build -p h5",
-    "build:mp-weixin": "uni build -p mp-weixin --outDir ../wechat/miniapp/generated",
-    "build:app": "uni build -p app"
+    "build:h5": "node ../build.mjs h5",
+    "build:mp-weixin": "node ../build.mjs mp-weixin",
+    "build:app": "node ../build.mjs app"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-5030420261029002",

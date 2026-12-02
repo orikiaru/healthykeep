@@ -55,9 +55,10 @@ test('微信没有返回存储回调时可手动登录，迟到的旧令牌不�
     requests.push(options)
     options.success({ statusCode:200, data:{} })
   } } }
-  const dependencies = { '../common/vendor.js':vendor }
+  const dependencies = { '../common/vendor.js':vendor, './origin.js':load('origin', {}) }
   const credentials = load('credentials', dependencies)
-  const session = load('session', {...dependencies, './origin.js':load('origin', {}), './credentials.js':credentials})
+  const modules = {...dependencies, './credentials.js':credentials}
+  const session = load('session', modules)
   const timeoutRead = credentials.readToken()
   const restoring = session.restoreSession()
   assert.equal(reads.length, 2)
@@ -75,18 +76,29 @@ test('微信没有返回存储回调时可手动登录，迟到的旧令牌不�
   reads[0].success({data:'too-late'})
   const saved = session.restoreSession()
   assert.equal(await saved, true)
-  const reload = load('session', {...dependencies, './origin.js':load('origin', {}), './credentials.js':credentials})
+  const reload = load('session', modules)
   const autoLogin = reload.restoreSession()
   reads[2].success({data:'saved-fixture'})
   assert.equal(await autoLogin, true)
   await reload.request('/api/archive')
   assert.equal(requests[2].header.Authorization, 'Bearer saved-fixture')
+  vendor.index.request = options => {
+    requests.push(options)
+    options.fail({errMsg:'request:fail timeout'})
+  }
+  await assert.rejects(reload.request('/api/archive'), /连接超时.*重试/)
+  assert.equal(requests.at(-1).url, 'https://127.0.0.1:28453/api/archive')
+  assert.equal(requests.at(-1).timeout, 12000)
+  await assert.rejects(reload.request('/api/trend', {consent:true}), /连接超时/)
+  assert.ok(requests.at(-1).timeout > 12000)
 })
 
 test('仅开发版模拟器自动使用本机 WSL，手机需要显式 HTTPS 服务', async () => {
-  const { deviceOrigin } = await import('../../client/src/services/origin.mjs')
+  const { deviceOrigin, isBasicRequest, basicRequestTimeout } = await import('../../client/src/services/origin.mjs')
   for (const platform of ['devtools', 'android', 'ios']) {
     for (const version of ['develop', 'trial', 'release']) {
+      assert.equal(deviceOrigin('https://QA.example.test:8443/', platform, version), 'https://qa.example.test:8443')
+      assert.throws(() => deviceOrigin('http://example.test', platform, version), /HTTPS/)
       if (platform === 'devtools' && version === 'develop') {
         assert.equal(deviceOrigin('', platform, version), 'https://127.0.0.1:28453')
       } else {
@@ -96,6 +108,9 @@ test('仅开发版模拟器自动使用本机 WSL，手机需要显式 HTTPS 服
       }
     }
   }
+  assert.ok(isBasicRequest('/api/auth/token') && isBasicRequest('/api/archive'))
+  assert.ok(isBasicRequest('/api/trend/history') && !isBasicRequest('/api/trend') && !isBasicRequest('/api/import/draft'))
+  assert.ok(basicRequestTimeout > 0 && basicRequestTimeout <= 15000)
 })
 
 test('个人密钥信封可用标准 AES-GCM 解密，切换提供商后认证失败', async () => {

@@ -1,4 +1,4 @@
-import { deviceOrigin } from './origin.mjs'
+import { basicRequestTimeout, deviceOrigin, isBasicRequest } from './origin.mjs'
 import { readToken, writeToken, removeToken } from './credentials.js'
 // #ifdef H5
 import { readRecognition } from '../../../web/src/recognition-stream.js'
@@ -59,12 +59,13 @@ export async function request(path, body, method = body === undefined ? 'GET' : 
   const anonymous = method === 'POST' && (path === '/api/auth/token' || path === '/api/auth/register')
   if (!anonymous) await restoreSession()
   const origin = apiOrigin()
+  const timeout = options.timeout || (isBasicRequest(path) ? basicRequestTimeout : 240000)
   const sentToken = anonymous ? '' : token
   const header = { ...options.headers, ...(sentToken ? { Authorization: 'Bearer ' + sentToken } : {}) }
   // #ifdef H5
   if (options.onProgress) {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), options.timeout || 240000)
+    const timer = setTimeout(() => controller.abort(), timeout)
     try {
       const result = await fetch(origin + path, {
         method, body, headers: { ...header, Accept: 'text/event-stream' }, cache: 'no-store', signal: controller.signal,
@@ -78,10 +79,12 @@ export async function request(path, body, method = body === undefined ? 'GET' : 
   }
   // #endif
   const response = await new Promise((resolve, reject) => uni.request({
-    url: origin + path, method, data: body, timeout: options.timeout || 240000,
+    url: origin + path, method, data: body, timeout,
     responseType: options.responseType || 'text',
     header,
-    success: resolve, fail: () => reject(Error('无法连接档案服务，请检查网络后重试。'))
+    success: resolve, fail: error => reject(Error(
+      /timeout/i.test(error.errMsg || '') ? '档案服务连接超时，请检查网络后重试。' : '无法连接档案服务，请检查网络和本包的接口地址后重试。'
+    ))
   }))
   if (response.statusCode >= 200 && response.statusCode < 300) return response.data || {}
   return rejectResponse(path, sentToken, response)

@@ -1,6 +1,7 @@
 // #ifdef H5
 import * as browserCredentials from '../../../web/src/remember.js'
 // #endif
+import { apiStorageKey } from './origin.mjs'
 
 const emptyPreference = () => ({ mode: 'account', username: '', password: '' })
 
@@ -30,11 +31,11 @@ export async function readPreference() {
   // #ifdef H5
   return browserCredentials.loadRemembered()
   // #endif
-  const preference = uni.getStorageSync('loginPreference')
+  const preference = uni.getStorageSync(apiStorageKey('loginPreference'))
   if (!preference || preference.mode === 'none') return { ...emptyPreference(), mode: preference?.mode || 'account' }
   const username = preference.username || ''
   if (preference.mode === 'password' && canRememberPassword()) {
-    const record = await wechatStorage('getStorage', { key: 'loginPassword', encrypt: true })
+    const record = await wechatStorage('getStorage', { key: apiStorageKey('loginPassword'), encrypt: true })
     if (typeof record?.data === 'string') return { mode: 'both', username, password: record.data }
   }
   return { mode: 'account', username, password: '' }
@@ -45,13 +46,13 @@ export async function writePreference(mode, username, password) {
   return browserCredentials.saveRemembered(mode, username, password)
   // #endif
   // Persist the downgraded preference before changing the sensitive record.
-  uni.setStorageSync('loginPreference', { mode: mode === 'none' ? 'none' : 'username', username: mode === 'none' ? '' : username })
+  uni.setStorageSync(apiStorageKey('loginPreference'), { mode: mode === 'none' ? 'none' : 'username', username: mode === 'none' ? '' : username })
   // #ifdef MP-WEIXIN
-  await wechatStorage('removeStorage', { key: 'loginPassword' })
+  await wechatStorage('removeStorage', { key: apiStorageKey('loginPassword') })
   if (mode === 'both' && canRememberPassword()) {
-    const saved = await wechatStorage('setStorage', { key: 'loginPassword', data: password, encrypt: true })
+    const saved = await wechatStorage('setStorage', { key: apiStorageKey('loginPassword'), data: password, encrypt: true })
     if (saved) {
-      uni.setStorageSync('loginPreference', { mode: 'password', username })
+      uni.setStorageSync(apiStorageKey('loginPreference'), { mode: 'password', username })
       return ''
     }
   }
@@ -63,10 +64,10 @@ export async function forgetPassword(username) {
   // #ifdef H5
   return browserCredentials.clearRememberedPassword(username)
   // #endif
-  const preference = uni.getStorageSync('loginPreference')
-  if (preference?.mode === 'password') uni.setStorageSync('loginPreference', { mode: 'username', username })
+  const preference = uni.getStorageSync(apiStorageKey('loginPreference'))
+  if (preference?.mode === 'password') uni.setStorageSync(apiStorageKey('loginPreference'), { mode: 'username', username })
   // #ifdef MP-WEIXIN
-  await wechatStorage('removeStorage', { key: 'loginPassword' })
+  await wechatStorage('removeStorage', { key: apiStorageKey('loginPassword') })
   // #endif
 }
 
@@ -76,7 +77,7 @@ export async function readToken() {
   // #endif
   // #ifdef MP-WEIXIN
   if (canRememberPassword()) {
-    const record = await wechatStorage('getStorage', { key: 'loginSession', encrypt: true })
+    const record = await wechatStorage('getStorage', { key: apiStorageKey('loginSession'), encrypt: true })
     if (typeof record?.data === 'string') return record.data
   }
   // #endif
@@ -88,7 +89,7 @@ export async function writeToken(token) {
   return browserCredentials.saveToken(token)
   // #endif
   // #ifdef MP-WEIXIN
-  if (canRememberPassword() && await wechatStorage('setStorage', { key: 'loginSession', data: token, encrypt: true })) return ''
+  if (canRememberPassword() && await wechatStorage('setStorage', { key: apiStorageKey('loginSession'), data: token, encrypt: true })) return ''
   // #endif
   return '本次已登录，关闭应用后需要重新登录。'
 }
@@ -98,7 +99,7 @@ export async function removeToken() {
   return browserCredentials.clearToken()
   // #endif
   // #ifdef MP-WEIXIN
-  uni.removeStorageSync('memberAccess')
-  await wechatStorage('removeStorage', { key: 'loginSession' })
+  uni.removeStorageSync(apiStorageKey('memberAccess'))
+  await wechatStorage('removeStorage', { key: apiStorageKey('loginSession') })
   // #endif
 }
