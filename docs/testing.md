@@ -51,7 +51,7 @@ npm --prefix frontend/web run build
 npm install --prefix "$HOME/.cache/healthykeep-browser" --no-save playwright@1.62.1
 export NODE_PATH="$HOME/.cache/healthykeep-browser/node_modules"
 "$NODE_PATH/.bin/playwright" install chromium
-node --test frontend/web/tests/trend-references.test.mjs frontend/web/tests/account-menu.browser.mjs frontend/web/tests/batch-import.browser.mjs
+node --test frontend/web/tests/trend-references.test.mjs frontend/web/tests/keyword-proposals.test.mjs frontend/web/tests/account-menu.browser.mjs frontend/web/tests/batch-import.browser.mjs frontend/web/tests/batch-standards.browser.mjs
 ```
 
 在已安装 Edge 的工作站上可设置 `HK_BROWSER_CHANNEL=msedge`，跳过 Chromium 下载。Windows PowerShell 使用 `$env:NODE_PATH` 指定包含 `playwright` 的 `node_modules` 目录，使用 `$env:HK_BROWSER_CHANNEL = 'msedge'` 选择 Edge，最后一条 Node 命令相同。
@@ -61,6 +61,8 @@ node --test frontend/web/tests/trend-references.test.mjs frontend/web/tests/acco
 - [参考线用例](../frontend/web/tests/trend-references.test.mjs) 检查不同报告的参考上下限、就近补线、来源及报告原文。缺单边界、定性文字、不同单位和不同性别分别有断言。该用例的通过数量以本次运行输出为准。
 
 ## 部署后只读检查
+
+历史记录的接口回归在隔离成员下准备 23 条带正文的分析和一条只剩标题的旧记录。首页应返回 20 条、总数 23，按末条 ID 继续读取后返回其余 3 条。两页都只计入当前成员能打开的记录。生产验证只请求页面资源和匿名鉴权接口。
 
 将 `HEALTHYKEEP_URL` 设为本次发布的 Web 根地址，保留发布时的 `frontend/web/dist`。从可以直连该入口的机器运行。
 
@@ -79,7 +81,9 @@ node frontend/web/tests/deployment-smoke.mjs "${HEALTHYKEEP_URL:?请设置本次
 | 真实模型线路 | 在已配置且获授权的线路上逐条用合成报告验证文档支持、独立识别与趋势建议。记录模型、输入类型、状态和实际调用次数。 |
 | 报告原件查看 | Edge 回归验证按指标关联查看本次和上次原件、两页 PDF 翻页以及按原名下载的字节与原件一致。 |
 | PDF 后台与归属 | 业务回归覆盖上传后返回、后台完成、重新登录读取、跨成员拒绝和保存；核对失败不产生正式报告。服务重启期间任务不自动恢复。 |
-| 批量 PDF 与整份删除 | 选择多份 PDF，核对每份依次处理、进度、原件和页码；失败单独重试，成功表单可重新打开。删除整份待确认表单后复查归属与已归档来源保留。 |
+| 批量 PDF 与整份删除 | 选择多份 PDF，核对每份依次处理、进度、原件和页码；失败单独重试，成功表单可重新打开。删除整份待确认表单后复查归属与已归档来源保留。单份 PDF 草稿检查数值与范围书写等价时去重、保留首条原文及首个有效页码；不同值、范围、比较符或单位保留冲突。核对旧草稿和不同来源的既有归档行为。 |
+| 档案记录入口 | 档案分别进入分析历史和待确认表单；核对完整历史分页、数量、读取失败后重试及各表单独立核对。 |
+| 标准库批量归类 | 管理员查看本地建议及歧义，选择全部可采用建议后逐项核对；模型推荐仅在选择线路并明确同意后逐项请求，展示次数和错误。检查同名不同单位、关键词冲突、逐项保存与失败重试；普通成员无法操作。 |
 | 分页溯源 | 用两页 PDF 检查分页权限、越界、按页重试、缓存和原件下载。核对同名指标在各页的来源；两次识别给出的页码不一致时应为未知。打开缺失页码的旧记录，应提示「该指标未记录来源页码」，并允许从第一页翻阅。 |
 | 趋势分析范围 | Edge 回归验证三档预览及切换范围和日期重置同意；Linux 回归验证三档趋势的后端范围校验。预览及模型输入只含日期、项目名、原值、单位和参考范围，无文件或 ID。 |
 | 移动客户端 | 浏览器的窄屏回归覆盖 Web 布局。涉及相机、文件选择、原生存储或网络桥接时，另在相应 Android、iOS 或微信真机验证并记录机型与系统版本。 |
