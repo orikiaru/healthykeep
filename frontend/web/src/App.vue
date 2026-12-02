@@ -21,7 +21,7 @@ import MetricTrend from "./MetricTrend.vue";
 import IndicatorStandards from "./IndicatorStandards.vue";
 import SourceThumbnail from "./SourceThumbnail.vue";
 import SourceViewer from "./SourceViewer.vue";
-import { checkedSourceFile, createSourcePreviews, sourceFileTypes } from "./report-source.js";
+import { checkedSourceFile, createSourcePreviews, sourceFileTypes, storePdfSource } from "./report-source.js";
 const access = ref(""),
   username = ref(""),
   password = ref(""),
@@ -110,6 +110,7 @@ watch(importProviders, routes => {
 }, {flush: "sync"});
 watch([provider, sendFile], () => { consent.value = false; }, {flush: "sync"});
 const batchFiles = ref([]), batchComponent = ref(null), batchReviewId = ref(0);
+const reviewingPending = ref(false);
 const appendImport = ref(false);
 const awaitingComparison = ref(false);
 const comparisonState = ref(null);
@@ -153,6 +154,7 @@ watch(view, (current, previous) => {
 let navigatingBack = false;
 let returningHome = false;
 const childView = () =>
+  Boolean(viewingSource.value) ||
   ["editor", "import", "admin", "password", "keys", "standards", "analysis-history", "pending-imports"].includes(view.value) ||
   (view.value === "login" && authMode.value === "register");
 watch(
@@ -175,6 +177,14 @@ function onBrowserBack() {
     return;
   }
   if (!childView()) return;
+  if (viewingSource.value || removeTarget.value) {
+    navigatingBack = true;
+    viewingSource.value = null;
+    removeTarget.value = null;
+    navigatingBack = false;
+    if (childView()) history.pushState({ healthykeepChild: true }, "");
+    return;
+  }
   if (accountFromStandards.value) {
     leaveAccountPage();
     history.pushState({ healthykeepChild: true }, "");
@@ -184,15 +194,13 @@ function onBrowserBack() {
     history.pushState({ healthykeepChild: true }, "");
     return;
   }
-  if (view.value === "editor" && batchReviewId.value && !viewingSource.value && !removeTarget.value) {
+  if (view.value === "editor" && (batchReviewId.value || reviewingPending.value)) {
     void closeEditor();
     history.pushState({ healthykeepChild: true }, "");
     return;
   }
-  if (viewingSource.value || removeTarget.value || (view.value === "import" && appendImport.value)) {
-    viewingSource.value = null;
-    removeTarget.value = null;
-    if (view.value === "import") leaveImport();
+  if (view.value === "import" && appendImport.value) {
+    leaveImport();
     history.pushState({ healthykeepChild: true }, "");
     return;
   }
@@ -567,6 +575,7 @@ function metricRow(x = {}, sourceId = 0) {
   };
 }
 function clearEditor() {
+  reviewingPending.value = false;
   pendingDraftIds.value = [];
   removedSources.clear();
   previews.close();
@@ -593,7 +602,9 @@ function openEditor(item = null) {
   status.value = "";
 }
 function resumeDraft(source, draft) {
+  const fromPending = view.value === "pending-imports";
   openEditor();
+  reviewingPending.value = fromPending;
   day.value = draft.day || today();
   sex.value = reportSex(draft.sex);
   reportSources.value = [source];
@@ -602,11 +613,12 @@ function resumeDraft(source, draft) {
   status.value = "请对照 PDF 原件核对，确认保存后纳入正式报告。";
 }
 async function closeEditor() {
-  const returnToBatch = Boolean(batchReviewId.value);
+  const destination = batchReviewId.value ? "import" : reviewingPending.value ? "pending-imports" : "workspace";
   batchReviewId.value = 0;
   clearEditor();
-  view.value = returnToBatch ? "import" : "workspace";
-  if (!returnToBatch) await show();
+  status.value = "";
+  view.value = destination;
+  if (destination === "workspace") await show();
 }
 function resumeBatchDraft(source, draft) {
   resumeDraft(source, draft);
@@ -832,9 +844,13 @@ function leaveImport() {
 function fileSize(bytes) {
   return (bytes / 1024).toFixed(1) + " KB";
 }
-async function prepareFile(readText = false) {
+function previewFile(file) {
+  viewingSource.value = {name: file.name, mimeType: file.type, file};
+}
+async function prepareFile(readText = false, reviewPdf = false) {
   cancel();
   const file = selectedFile.value;
+  const preparedFile = reviewPdf ? uploadFile.value : null;
   uploadFile.value = null;
   consent.value = false;
   if (!file) return;
@@ -847,7 +863,7 @@ async function prepareFile(readText = false) {
   status.value = "正在准备文件" + (readText ? "并读取文字…" : "…");
   try {
     const originalPdf = file.type === "application/pdf" && sendFile.value;
-    const textTask = readText && !originalPdf
+    const textTask = readText && (!originalPdf || reviewPdf)
       ? import("./file-reader.js").then(({ readFile }) =>
           readFile(file, c.signal, (message) => {
             if (!c.signal.aborted) status.value = message;
@@ -855,7 +871,7 @@ async function prepareFile(readText = false) {
         )
       : Promise.resolve(source.value);
     const [prepared, textResult] = await Promise.allSettled([
-      originalPdf ? Promise.resolve(file) : prepareReportFile(file, {
+      preparedFile || prepareReportFile(file, {
         preserveDetail: fileKind.value === "imaging",
         signal: c.signal,
       }),
@@ -887,7 +903,6 @@ async function read(event) {
     try {
       const checked = files.map(checkedSourceFile);
       if (checked.some(file => file.type !== "application/pdf")) throw Error("批量识别只支持 PDF，请单独选择照片。");
-      if (!documentProviders.value.length) throw Error("批量识别需要支持文件的模型。");
       batchFiles.value = checked;
       consent.value = false;
       status.value = "";
@@ -955,11 +970,8 @@ async function recognize() {
     let storedSource;
     if (original?.type === "application/pdf") {
       status.value = "正在保存 PDF 原件…";
-      const saved = await api("/api/report/source?name=" + encodeURIComponent(original.name), {
-        method:"POST", headers:{"Content-Type":original.type}, body:original, signal:c.signal
-      });
+      storedSource = await storePdfSource(api, original, c.signal);
       c.signal.throwIfAborted();
-      storedSource = {id:Number(saved.sourceId),name:original.name,mimeType:original.type,hasThumbnail:saved.hasThumbnail};
       path += (path.includes("?") ? "&" : "?") + "id=" + storedSource.id;
       if (sendFile.value && file === original) body = undefined;
       status.value = "";
@@ -1311,7 +1323,7 @@ function printReport() {
         :disabled="busy"
         @click="closeEditor"
       >
-        ← {{ batchReviewId ? "返回批量导入" : "返回档案" }}
+        ← {{ batchReviewId ? "返回批量导入" : reviewingPending ? "返回待确认表单" : "返回档案" }}
       </button>
       <h1>{{ editing ? "编辑体检报告" : "录入体检报告" }}</h1>
       <label
@@ -1343,7 +1355,7 @@ function printReport() {
           </label>
           <SourceThumbnail v-if="sourceById.has(metric.sourceId)" :key="metric.sourceId"
             :source="sourceById.get(metric.sourceId)" :thumbnail="previews.thumbnail"
-            @open="viewingSource = sourceById.get(metric.sourceId)" />
+            @open="viewingSource = {...sourceById.get(metric.sourceId), sourcePage:metric.sourcePage}" />
           <button type="button" class="quiet" title="原件最大 8 MiB" @click="pickSource(metric)">添加照片 / PDF</button>
           <button type="button" class="quiet remove-metric" @click="askRemove(metric)">移除这项</button>
         </div>
@@ -1372,7 +1384,7 @@ function printReport() {
           :disabled="busy" @click="discardPendingForm">删除整份表单</button>
       </div>
     </form>
-    <SourceViewer v-if="(view === 'editor' || view === 'workspace') && viewingSource" :key="viewingSource.id"
+    <SourceViewer v-if="viewingSource" :key="viewingSource.id"
       :source="viewingSource" :api="api" @close="viewingSource = null" />
     <dialog v-if="removeTarget" ref="removalDialog" class="remove-dialog" aria-labelledby="remove-title"
       @close="removeTarget = null">
@@ -1386,7 +1398,7 @@ function printReport() {
       </div>
     </dialog>
     <BatchImport v-if="batchFiles.length && (view === 'import' || batchReviewId)" v-show="view === 'import'" ref="batchComponent" :files="batchFiles" :provider="provider" :providers="documentProviders" :provider-label="providerLabel" :api="api"
-      @back="leaveImport" @resume="resumeBatchDraft" />
+      @back="leaveImport" @resume="resumeBatchDraft" @preview="previewFile" />
     <form v-if="view === 'import' && !batchFiles.length" id="importer" @submit.prevent="recognize">
       <button
         type="button"
@@ -1411,9 +1423,10 @@ function printReport() {
       /></label>
       <p v-if="selectedFile">
         原文件：{{ selectedFile.name }} · {{ fileSize(selectedFile.size)
-        }}<template v-if="uploadFile"
+        }}<template v-if="sendFile && uploadFile"
           >；发送文件：{{ fileSize(uploadFile.size) }}</template
         >
+        <button type="button" class="quiet" @click="previewFile(selectedFile)">查看原件</button>
       </p>
       <label>识别模型
         <select v-model="provider" :disabled="reading || !importProviders.length" @change="prepareFile(!sendFile)">
@@ -1426,7 +1439,9 @@ function printReport() {
       <p v-if="!importProviders.length">{{ fileKind === "imaging" ? '当前没有支持影像原件的模型。' : '尚未配置识别模型。' }}</p>
       <p v-if="selectedFile?.type === 'application/pdf'">识别后会保存 PDF 原件和待确认表单，可在下次登录时继续核对。</p>
       <p v-else-if="selectedFile">保存报告时，指标将关联所选原件。</p>
-      <label v-if="importProviders.length && (!sendFile || selectedFile?.type !== 'application/pdf')">
+      <button v-if="sendFile && selectedFile?.type === 'application/pdf' && !source" type="button" class="quiet"
+        :disabled="reading" @click="prepareFile(true, true)">读取本机文字以核对</button>
+      <label v-if="importProviders.length && (!sendFile || selectedFile?.type !== 'application/pdf' || source)">
         {{ sendFile ? "本机识别文字（仅预览）" : "发送给模型的报告文字" }}
         <textarea v-model="source" rows="12" :readonly="sendFile || reading" @input="consent = false"
           :placeholder="sendFile ? '文字读取失败时仍可发送所选文件。' : '可选择文件提取文字，也可直接粘贴报告文字。请核对后再发送。'"></textarea>

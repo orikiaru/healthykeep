@@ -173,6 +173,7 @@ describe("工作台账号菜单", () => {
       const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
       let uploads = 0;
       await page.route("**/api/report/source?*", route => {
+        if (route.request().method() === "GET") return route.fulfill({status:404, body:"无预览页"});
         assert.deepEqual(route.request().postDataBuffer(),pdf);
         uploads++;
         return route.fulfill({json:{sourceId:57}});
@@ -301,6 +302,11 @@ describe("工作台账号菜单", () => {
       await page.getByRole("button",{name:/核对未确认表单/}).click();
       await page.getByRole("button",{name:"核对表单"}).click();
       assert.equal(await page.getByLabel("指标来源").inputValue(),"43");
+      await page.goBack();
+      await page.getByRole("heading",{name:"待确认的 PDF 表单"}).waitFor();
+      await page.getByRole("button",{name:"核对表单"}).click();
+      await page.getByRole("button",{name:"返回待确认表单"}).click();
+      await page.getByRole("button",{name:"核对表单"}).click();
       assert.equal(await page.getByLabel("体检日期").inputValue(),"2023-11-26");
       await page.getByRole("button",{name:"保存报告"}).click();
       await page.getByText("报告已保存，正在刷新档案…",{exact:true}).waitFor();
@@ -350,6 +356,7 @@ describe("工作台账号菜单", () => {
       page.once("dialog",dialog => dialog.accept());
       await discard.click();
       await page.getByText("已删除待确认表单。",{exact:true}).waitFor();
+      await page.getByRole("button",{name:"返回档案"}).click();
       await page.locator("details.account-menu summary").click();
       await page.getByRole("button",{name:"退出",exact:true}).click();
       const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/import/pending");

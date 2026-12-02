@@ -11,7 +11,7 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
   const server = await preview({root:fileURLToPath(new URL("../", import.meta.url)), configFile:false, logLevel:"error", preview:{host:"127.0.0.1",port:0}});
   const browser = await chromium.launch({channel:process.env.HK_BROWSER_CHANNEL || undefined});
   const page = await browser.newPage();
-  const uploads = [], calls = [], saves = [];
+  const uploads = [], calls = [], saves = [], thumbnails = new Map(), requestedPages = [];
   const small = await PDFDocument.create(); small.addPage([200,200]);
   const smallBytes = Buffer.from(await small.save());
   const png = await page.evaluate(() => {
@@ -22,6 +22,8 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
   });
   const large = await PDFDocument.create(); const image = await large.embedPng(Buffer.from(png,"base64"));
   large.addPage([600,600]).drawImage(image,{x:0,y:0,width:600,height:600});
+  large.getPage(0).drawText("Synthetic first page for a local preview");
+  large.addPage().drawText("Synthetic second page for a local preview");
   const largeBytes = Buffer.from(await large.save()); assert.ok(largeBytes.length > 102400);
   let modelActive = false; const modelBodies = new Map();
   const drafts = new Map();
@@ -39,7 +41,23 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
       if (path === "/api/report/source" && req.method() === "POST") {
         const name = u.searchParams.get("name"), id = name === "a.pdf" ? 1 : 2;
         uploads.push({name, body:req.postDataBuffer()});
-        return route.fulfill({json:{sourceId:id,hasThumbnail:true}});
+        return route.fulfill({json:{sourceId:id,hasThumbnail:thumbnails.has(id)}});
+      }
+      if (path === "/api/report/source/thumbnail") {
+        const id = Number(u.searchParams.get("id"));
+        if (req.method() === "PUT") {
+          const bytes = req.postDataBuffer();
+          assert.equal(req.headers()["content-type"],"image/jpeg");
+          assert.equal(bytes.readUInt16BE(0),0xffd8);
+          assert.ok(bytes.length <= 100 * 1024);
+          thumbnails.set(id,bytes);
+          return route.fulfill({json:{saved:true}});
+        }
+        return route.fulfill({contentType:"image/jpeg",body:thumbnails.get(id)});
+      }
+      if (path === "/api/report/source" && u.searchParams.has("page")) {
+        requestedPages.push([Number(u.searchParams.get("id")), Number(u.searchParams.get("page"))]);
+        return route.fulfill({contentType:"application/pdf",body:smallBytes});
       }
       if (path === "/api/import/draft") {
         const id = Number(u.searchParams.get("id")); calls.push(id);
@@ -65,6 +83,12 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
       {name:"b.pdf",mimeType:"application/pdf",buffer:largeBytes},
     ]);
     const panel = page.locator('.batch-import');
+    await panel.getByRole("button",{name:"查看原件"}).first().click();
+    await page.getByLabel("PDF 第 1 页",{exact:true}).waitFor();
+    await page.goBack();
+    await page.locator("dialog.source-viewer").waitFor({state:"detached"});
+    assert.equal(await panel.locator(".batch-row").count(),2);
+    assert.equal(uploads.length,0);
     await panel.getByLabel(/同意将所选 PDF 发送给/).check();
     await panel.getByRole("button",{name:"开始批量识别"}).click();
     const a = panel.locator('.batch-row').filter({hasText:"a.pdf"}), b = panel.locator('.batch-row').filter({hasText:"b.pdf"});
@@ -76,9 +100,15 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
     assert.equal(uploads[0].name,"a.pdf"); assert.deepEqual(uploads[0].body,smallBytes);
     assert.equal(uploads[1].name,"b.pdf"); assert.deepEqual(uploads[1].body,largeBytes);
     assert.equal(modelBodies.get(1),null); assert.ok(modelBodies.get(2).length < largeBytes.length);
-    assert.equal((await PDFDocument.load(modelBodies.get(2))).getPageCount(),1);
+    assert.equal((await PDFDocument.load(modelBodies.get(2))).getPageCount(),2);
+    assert.equal(thumbnails.size,2);
     assert.equal(calls.filter(x=>x===1).length,1); assert.equal(calls.filter(x=>x===2).length,2);
     await b.getByRole("button",{name:"核对表单"}).click();
+    await page.locator("#editor .source-thumbnail img").waitFor();
+    await page.getByRole("button",{name:"查看来源原件：b.pdf"}).click();
+    await page.getByLabel("PDF 第 2 页",{exact:true}).waitFor();
+    assert.deepEqual(requestedPages,[[2,2]]);
+    await page.getByRole("button",{name:"关闭",exact:true}).click();
     await page.locator("#editor").getByRole("button",{name:"返回批量导入"}).click();
     await b.getByText("识别完成，待确认").waitFor();
     await b.getByRole("button",{name:"核对表单"}).click();
@@ -93,6 +123,60 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
     await a.getByText("已处理").waitFor();
     assert.equal(saves[1].metrics[0].sourceId,1); assert.equal(saves[1].metrics[0].sourcePage,1);
     assert.deepEqual(saves[1].confirmDraftIds,[1]);
+    await panel.getByRole("button",{name:"返回档案"}).click();
+    await page.getByRole("button",{name:"照片 / PDF 识别录入"}).click();
+    await page.locator('#importer input[type=file]').setInputFiles({name:"b.pdf",mimeType:"application/pdf",buffer:largeBytes});
+    await page.getByRole("button",{name:"读取本机文字以核对"}).click();
+    await page.waitForFunction(() => document.querySelector("#importer textarea")?.value.includes("Synthetic second page"));
+    await page.getByLabel("同意将所选文件发送给模型").check();
+    await page.getByRole("button",{name:"开始识别"}).click();
+    await page.locator("#editor").waitFor();
+    assert.deepEqual(uploads.at(-1).body, largeBytes);
+    assert.equal(calls.length,4);
+    const singleBody = modelBodies.get(2);
+    assert.ok(singleBody && singleBody.length < largeBytes.length);
+    assert.equal((await PDFDocument.load(singleBody)).getPageCount(),2);
+  } finally { await page.close(); await browser.close(); await server.close(); }
+});
+
+test("未配置 PDF 线路仍可在本机核对整批原件", async () => {
+  const { chromium } = require("playwright");
+  const server = await preview({root:fileURLToPath(new URL("../",import.meta.url)),configFile:false,logLevel:"error",preview:{host:"127.0.0.1",port:0}});
+  const browser = await chromium.launch({channel:process.env.HK_BROWSER_CHANNEL || undefined});
+  const page = await browser.newPage();
+  const writes = [];
+  try {
+    await page.route("**/api/**", route => {
+      const request = route.request(), path = new URL(request.url()).pathname;
+      if (path === "/api/auth/token") return route.fulfill({json:{token:"fixture",admin:false}});
+      if (request.method() !== "GET") writes.push(path);
+      if (path === "/api/archive") return route.fulfill({json:{member:"fixture",reports:[],providers:["仅文字"],documentProviders:[]}});
+      if (path === "/api/import/pending") return route.fulfill({json:{sources:[]}});
+      if (path === "/api/analysis/history") return route.fulfill({json:{entries:[],total:0}});
+      return route.fulfill({status:404,body:"unexpected"});
+    });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`);
+    await page.getByLabel("账号",{exact:true}).fill("fixture");
+    await page.getByLabel("密码",{exact:true}).fill("password");
+    await page.getByRole("button",{name:"登录",exact:true}).click();
+    await page.getByRole("button",{name:"照片 / PDF 识别录入"}).click();
+    const pdf = await PDFDocument.create();
+    pdf.addPage().drawText("Synthetic preview");
+    const bytes = Buffer.from(await pdf.save());
+    await page.locator('#importer input[type=file]').setInputFiles(["first.pdf","second.pdf"].map(name => ({
+      name, mimeType:"application/pdf", buffer:bytes,
+    })));
+    const batch = page.locator(".batch-import");
+    await batch.getByText("当前可在本机查看原件。",{exact:false}).waitFor();
+    assert.equal(await batch.getByRole("button",{name:"开始批量识别"}).isDisabled(),true);
+    await batch.getByRole("button",{name:"查看原件"}).nth(1).click();
+    await page.getByRole("dialog",{name:"second.pdf"}).getByLabel("PDF 第 1 页",{exact:true}).waitFor();
+    await page.goBack();
+    await page.locator("dialog.source-viewer").waitFor({state:"detached"});
+    assert.equal(await batch.locator(".batch-row").count(),2);
+    await batch.getByRole("button",{name:"返回档案"}).click();
+    await page.getByRole("button",{name:"照片 / PDF 识别录入"}).waitFor();
+    assert.deepEqual(writes,[]);
   } finally { await page.close(); await browser.close(); await server.close(); }
 });
 

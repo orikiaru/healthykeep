@@ -1,14 +1,13 @@
 <script setup>
 import { reactive, ref, onBeforeUnmount } from "vue";
 import RecognitionProgress from "./RecognitionProgress.vue";
-import SourceViewer from "./SourceViewer.vue";
 import { prepareReportFile } from "./report-compression.js";
+import { storePdfSource } from "./report-source.js";
 
 const agreed = ref(false), started = ref(false);
 const props = defineProps({ files: Array, provider: String, providers: Array, providerLabel: Function, api: Function });
 const selectedProvider = ref(props.providers.includes(props.provider) ? props.provider : props.providers[0]);
-const viewing = ref(null);
-const emit = defineEmits(["resume", "back"]);
+const emit = defineEmits(["resume", "back", "preview"]);
 const rows = reactive(props.files.map(file => ({ file, source: null, draft: null, state: "ready", progress: null, error: "", controller: null })));
 let active = true;
 async function run(row) {
@@ -35,12 +34,8 @@ async function run(row) {
     row.uploadSize = prepared.size;
     if (!row.source) {
       row.state = "uploading";
-      const saved = await props.api("/api/report/source?name=" + encodeURIComponent(row.file.name), {
-        method: "POST", headers: {"Content-Type": row.file.type}, body: row.file, signal: controller.signal,
-      });
+      row.source = await storePdfSource(props.api, row.file, controller.signal);
       controller.signal.throwIfAborted();
-      if (!Number.isSafeInteger(Number(saved.sourceId)) || Number(saved.sourceId) <= 0) throw Error("来源保存失败，请重试。");
-      row.source = {id: Number(saved.sourceId), name: row.file.name, mimeType: row.file.type, hasThumbnail: saved.hasThumbnail};
     }
     row.state = "recognizing";
     const query = new URLSearchParams({provider: selectedProvider.value, consent: "true", id: String(row.source.id)});
@@ -68,6 +63,7 @@ function pump() {
   }
 }
 function start() {
+  if (!agreed.value || !props.providers.includes(selectedProvider.value)) return;
   started.value = true;
   rows.filter(row => row.state === "ready").forEach(row => { row.state = "queued"; });
   pump();
@@ -83,12 +79,15 @@ onBeforeUnmount(() => { active = false; rows.forEach(row => row.controller?.abor
 <template>
   <section class="batch-import">
     <p>每份 PDF 单独保存原件并识别；依次处理每份文件，常规报告尽量压缩至 100 KB 后发送。返回后已提交的识别会在后台继续，尚未开始的文件需要重新选择。</p>
-    <label>识别模型<select v-model="selectedProvider" :disabled="started" @change="agreed = false"><option v-for="name in providers" :key="name" :value="name">{{ providerLabel(name) }}</option></select></label>
-    <label><input v-model="agreed" type="checkbox" :disabled="started" />同意将所选 PDF 发送给 {{ providerLabel(selectedProvider) }}</label>
-    <button type="button" :disabled="!agreed || !rows.some(row => row.state === 'ready')" @click="start">开始批量识别</button>
+    <template v-if="providers.length">
+      <label>识别模型<select v-model="selectedProvider" :disabled="started" @change="agreed = false"><option v-for="name in providers" :key="name" :value="name">{{ providerLabel(name) }}</option></select></label>
+      <label><input v-model="agreed" type="checkbox" :disabled="started" />同意将所选 PDF 发送给 {{ providerLabel(selectedProvider) }}</label>
+    </template>
+    <p v-else role="status">当前可在本机查看原件。配置支持 PDF 的模型线路后即可识别。</p>
+    <button type="button" :disabled="!providers.length || !agreed || !rows.some(row => row.state === 'ready')" @click="start">开始批量识别</button>
     <div v-for="(row, index) in rows" :key="index" class="batch-row">
       <strong>{{ row.file.name }}</strong> · 原件 {{ (row.file.size / 1024).toFixed(1) }} KB <template v-if="row.uploadSize"> · 发送 {{ (row.uploadSize / 1024).toFixed(1) }} KB</template>
-      <button type="button" class="quiet" @click="viewing = {name: row.file.name, mimeType: row.file.type, file: row.file}">查看原件</button>
+      <button type="button" class="quiet" @click="emit('preview', row.file)">查看原件</button>
       <p v-if="row.state === 'ready' || row.state === 'queued'">等待开始</p>
       <p v-else-if="row.state === 'checking'" role="status">正在检查待确认表单…</p>
       <p v-else-if="row.state === 'resolved'">已处理</p>
@@ -101,7 +100,6 @@ onBeforeUnmount(() => { active = false; rows.forEach(row => row.controller?.abor
       <button v-if="row.state === 'done'" type="button" @click="emit('resume', row.source, row.draft)">核对表单</button>
     </div>
     <button type="button" class="quiet" @click="emit('back')">返回档案</button>
-    <SourceViewer v-if="viewing" :source="viewing" :api="api" @close="viewing = null" />
   </section>
 </template>
 <style scoped>

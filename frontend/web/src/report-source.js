@@ -94,6 +94,31 @@ async function makeThumbnail(file, signal) {
   }
 }
 
+export async function storePdfSource(api, file, signal) {
+  const saved = await api("/api/report/source?name=" + encodeURIComponent(file.name), {
+    method: "POST", headers: {"Content-Type": file.type}, body: file, signal,
+  });
+  signal.throwIfAborted();
+  const id = Number(saved.sourceId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw Error("来源保存失败，请重试。");
+  const source = {id, name: file.name, mimeType: file.type, hasThumbnail: Boolean(saved.hasThumbnail)};
+  if (!source.hasThumbnail) {
+    try {
+      const image = await makeThumbnail(file, signal);
+      signal.throwIfAborted();
+      await api("/api/report/source/thumbnail?id=" + id, {
+        method: "PUT", headers: {"Content-Type": "image/jpeg"}, body: image, signal,
+      });
+      source.hasThumbnail = true;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.status === 401 || error.status === 403) throw error;
+      // The original is usable even when a first-page preview cannot be created.
+    }
+  }
+  return source;
+}
+
 // A report editor shares one thumbnail per source across all of its metric rows.
 export function createSourcePreviews(api) {
   const controller = new AbortController();
@@ -106,6 +131,10 @@ export function createSourcePreviews(api) {
         let blob;
         if (source.file) blob = await makeThumbnail(source.file, signal);
         else if (source.hasThumbnail) blob = await api("/api/report/source/thumbnail?id=" + source.id, { signal }, "blob");
+        else if (source.id > 0 && source.mimeType === "application/pdf") {
+          const firstPage = await api("/api/report/source?id=" + source.id + "&page=1", { signal }, "blob");
+          blob = await makeThumbnail(firstPage, signal);
+        }
         else return null;
         signal.throwIfAborted();
         const url = URL.createObjectURL(blob);
