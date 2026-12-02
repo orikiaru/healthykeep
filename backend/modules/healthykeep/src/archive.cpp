@@ -411,7 +411,13 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::DeleteAnalysis(uint64_t iMemberI
 		SourceStore::LockMember(stBatch, iMemberId);
 		stBatch.Add("DELETE a FROM analysis_heads a JOIN analysis_history h ON h.member=a.member AND h.fingerprint=a.version_fingerprint WHERE h.member=? AND h.id=?", {iMemberId, iHistoryId});
 		stBatch.Add("DELETE s FROM summaries s JOIN analysis_history h ON h.member=s.member AND h.fingerprint=s.fingerprint WHERE h.member=? AND h.id=?", {iMemberId, iHistoryId});
-		stBatch.AddExpectAffected(1, "DELETE FROM analysis_history WHERE member=? AND id=?", {iMemberId, iHistoryId});
+		OI::RpcData::AnalysisEntry stEntry;
+		stEntry.iId = iHistoryId;
+		OI::Db::BoundSql stDelete;
+		RequestError::Check(OI::Db::BuildDeleteByKey(stEntry.DbTableName(), stEntry, stDelete) == OI_OK, 500, "无法构造历史记录删除语句");
+		stDelete.sSql += " AND member=?";
+		stDelete.vParameters.emplace_back(iMemberId);
+		stBatch.AddExpectAffected(1, std::move(stDelete.sSql), std::move(stDelete.vParameters));
 		co_await Transaction(std::move(stBatch), 404, "未找到分析记录");
 		stResult.bDeleted = true;
 		co_return ServiceStatus{};
@@ -428,7 +434,7 @@ OI::Coro::Task ArchiveMgr::SavePendingImport(uint64_t iMember, uint64_t iSource,
 	RequestError::Check(stJson.SetJson(stDraft) == OI_OK, 500, "无法保存识别草稿");
 	OI::Db::Batch stBatch;
 	SourceStore::LockMember(stBatch, iMember);
-	stBatch.AddExpectAffected(1, "UPDATE report_sources SET expires_at=0 WHERE member=? AND id=? AND expires_at>UNIX_TIMESTAMP()", {iMember, iSource});
+	SourceStore::AddRetainSource(stBatch, iMember, iSource, true);
 	stBatch.Add("INSERT INTO pending_imports(source_id,member,draft,created_at) VALUES(?,?,?,UNIX_TIMESTAMP())", {iSource,iMember,stJson.sBody});
 	co_await Transaction(std::move(stBatch),409,"来源已变更，请重新选择文件");
 }
@@ -470,7 +476,7 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::DiscardPendingImports(uint64_t i
 	for (const auto iSourceId : stInput.vSourceIds)
 	{
 		RequestError::Check(iSourceId > 0, 400, "草稿编号无效");
-		stBatch.AddExpectAffected(1, "DELETE FROM pending_imports WHERE member=? AND source_id=?", {iMemberId, iSourceId});
+		SourceStore::AddDeletePending(stBatch, iMemberId, iSourceId);
 	}
 	SourceStore::RemoveUnreferenced(stBatch, iMemberId);
 	co_await Transaction(std::move(stBatch), 404, "待确认草稿不存在或已处理");

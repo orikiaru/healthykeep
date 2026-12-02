@@ -25,6 +25,9 @@ class SourceStore
 
 	// 同一成员的来源分配、指标替换和清理均先锁成员行。
 	static void LockMember(OI::Db::Batch& stBatch, uint64_t iMemberId);
+	static void AddDeletePending(OI::Db::Batch& stBatch, uint64_t iMemberId, uint64_t iSourceId);
+	static void AddRetainSource(OI::Db::Batch& stBatch, uint64_t iMemberId, uint64_t iSourceId, bool bRequireUnexpired);
+	static void AddDeleteStaged(OI::Db::Batch& stBatch, uint64_t iMemberId, uint64_t iSourceId, bool bRequireFound);
 	static void RemoveUnreferenced(OI::Db::Batch& stBatch, uint64_t iMemberId);
 	static OI::Coro::Task PurgeExpired();
 

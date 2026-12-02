@@ -4,6 +4,7 @@
 #include "oi_json_wire.h"
 #include "oi_rpcdata_memberrow.h"
 #include "oi_rpcdata_reportsourcerow.h"
+#include "oi_rpcdata_pendingimportrow.h"
 #include "oi_rpcdata_sourcefilerow.h"
 #include <algorithm>
 #include <cstdio>
@@ -27,6 +28,55 @@ void SourceStore::LockMember(OI::Db::Batch& stBatch, uint64_t iMemberId)
 	RequestError::Check(iCode == OI_OK, 500, "无法构造成员锁定语句");
 	stLock.sSql += " FOR UPDATE";
 	stBatch.Add(std::move(stLock.sSql), std::move(stLock.vParameters));
+}
+
+void SourceStore::AddDeletePending(OI::Db::Batch& stBatch, uint64_t iMemberId, uint64_t iSourceId)
+{
+	OI::RpcData::PendingImportRow stPending;
+	stPending.iSourceId = iSourceId;
+	OI::Db::BoundSql stDelete;
+	RequestError::Check(OI::Db::BuildDeleteByKey(stPending.DbTableName(), stPending, stDelete) == OI_OK, 500, "无法构造待确认草稿删除语句");
+	stDelete.sSql += " AND member=?";
+	stDelete.vParameters.emplace_back(iMemberId);
+	stBatch.AddExpectAffected(1, std::move(stDelete.sSql), std::move(stDelete.vParameters));
+}
+
+void SourceStore::AddRetainSource(OI::Db::Batch& stBatch, uint64_t iMemberId, uint64_t iSourceId, bool bRequireUnexpired)
+{
+	ReportSourceRow stSource;
+	stSource.iId = iSourceId;
+	stSource.iExpiresAt = 0;
+	OI::Db::BoundSql stUpdate;
+	RequestError::Check(OI::Db::BuildUpdateByKey(ReportSourceRow::DbTableName(), stSource, stUpdate, &ReportSourceRow::iExpiresAt) == OI_OK, 500, "无法构造来源保留语句");
+	stUpdate.sSql += " AND member=?";
+	stUpdate.vParameters.emplace_back(iMemberId);
+	if (bRequireUnexpired)
+	{
+		stUpdate.sSql += " AND expires_at>UNIX_TIMESTAMP()";
+		stBatch.AddExpectAffected(1, std::move(stUpdate.sSql), std::move(stUpdate.vParameters));
+	}
+	else
+	{
+		stBatch.Add(std::move(stUpdate.sSql), std::move(stUpdate.vParameters));
+	}
+}
+
+void SourceStore::AddDeleteStaged(OI::Db::Batch& stBatch, uint64_t iMemberId, uint64_t iSourceId, bool bRequireFound)
+{
+	ReportSourceRow stSource;
+	stSource.iId = iSourceId;
+	OI::Db::BoundSql stDelete;
+	RequestError::Check(OI::Db::BuildDeleteByKey(ReportSourceRow::DbTableName(), stSource, stDelete) == OI_OK, 500, "无法构造暂存来源删除语句");
+	stDelete.sSql += " AND member=? AND expires_at>0";
+	stDelete.vParameters.emplace_back(iMemberId);
+	if (bRequireFound)
+	{
+		stBatch.AddExpectAffected(1, std::move(stDelete.sSql), std::move(stDelete.vParameters));
+	}
+	else
+	{
+		stBatch.Add(std::move(stDelete.sSql), std::move(stDelete.vParameters));
+	}
 }
 
 void SourceStore::RemoveUnusedFiles(OI::Db::Batch& stBatch, uint64_t iMemberId)
@@ -216,14 +266,7 @@ OI::Coro::TaskResult<ServiceStatus> SourceStore::Discard(uint64_t iMemberId, uin
 	{
 		OI::Db::Batch stBatch;
 		LockMember(stBatch, iMemberId);
-		ReportSourceRow stSource;
-		stSource.iId = iSourceId;
-		OI::Db::BoundSql stDelete;
-		const int32_t iCode = OI::Db::BuildDeleteByKey(ReportSourceRow::DbTableName(), stSource, stDelete);
-		RequestError::Check(iCode == OI_OK, 500, "无法构造暂存来源删除语句");
-		stDelete.sSql += " AND member=? AND expires_at>0";
-		stDelete.vParameters.emplace_back(iMemberId);
-		stBatch.AddExpectAffected(1, std::move(stDelete.sSql), std::move(stDelete.vParameters));
+		AddDeleteStaged(stBatch, iMemberId, iSourceId, true);
 		RemoveUnusedFiles(stBatch, iMemberId);
 		co_await ArchiveMgr::Instance().Transaction(std::move(stBatch), 404, "未找到可撤销的暂存来源");
 		stResult.bDeleted = true;

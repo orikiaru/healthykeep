@@ -60,6 +60,13 @@ class ArchiveMgr
 		const auto iCode = co_await m_pClient->SelectAll(vRows, stError);
 		CheckDb(iCode, stError);
 	}
+	template <typename RowType>
+	OI::Coro::Task Delete(const RowType& stRow)
+	{
+		OI::Db::Error stError;
+		const auto iCode = co_await m_pClient->Delete(stRow, stError);
+		CheckDb(iCode, stError);
+	}
 	OI::Coro::TaskResult<int32_t> Transaction(OI::Db::Batch stBatch, int32_t iMismatch = 409, std::string sMismatch = {}, std::string sDuplicate = {});
 	OI::Coro::TaskResult<int32_t> Transaction(OI::Db::Batch stBatch, std::vector<OI::Db::Result>& vResults, int32_t iMismatch = 409, std::string sMismatch = {}, std::string sDuplicate = {});
 

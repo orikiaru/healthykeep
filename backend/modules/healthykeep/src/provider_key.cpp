@@ -189,6 +189,18 @@ OI::Coro::TaskResult<ModelRoute> ProviderKey::Resolve(uint64_t iMember, const st
 	co_return stRoute;
 }
 
+template <typename KeyRow>
+OI::Coro::TaskResult<bool> ProviderKey::ReadOrRevoke(KeyRow& stIdentity, bool bRevoke)
+{
+	auto& stArchive = ArchiveMgr::Instance();
+	if (bRevoke)
+	{
+		co_await stArchive.Delete(stIdentity);
+		co_return false;
+	}
+	co_return co_await stArchive.Select(stIdentity, &KeyRow::iKeyVersion);
+}
+
 OI::Coro::TaskResult<ServiceStatus> ProviderKey::Manage(uint64_t iMember, bool bGateway, const std::string& sProvider, const std::string& sMethod, const OI::RpcData::ProviderKeyInput& stInput, OI::RpcData::ProviderKeyStatus& stResult)
 {
 	try
@@ -198,12 +210,6 @@ OI::Coro::TaskResult<ServiceStatus> ProviderKey::Manage(uint64_t iMember, bool b
 		const std::string sContext = bGateway ? "gateway:" + sProvider : sProvider;
 		const std::string sUploadDomain = bGateway ? "HealthyKeep/gateway-upload/" : "HealthyKeep/upload/";
 		stResult.sProvider = sProvider;
-		std::vector<OI::Db::Parameter> vParams;
-		if (!bGateway)
-		{
-			vParams.emplace_back(iMember);
-		}
-		vParams.emplace_back(sProvider);
 		if (sMethod == "POST")
 		{
 			stResult.iVersion = CurrentVersion();
@@ -211,27 +217,22 @@ OI::Coro::TaskResult<ServiceStatus> ProviderKey::Manage(uint64_t iMember, bool b
 			ClearOnExit stClearKey(vKey);
 			stResult.sUploadKey = Hex(std::string_view(reinterpret_cast<const char*>(vKey.data()), vKey.size()));
 		}
-		else if (sMethod == "GET")
+		else if (sMethod == "GET" || sMethod == "DELETE")
 		{
+			const bool bRevoke = sMethod == "DELETE";
 			if (bGateway)
 			{
 				OI::RpcData::GatewayKeyRow stGateway;
 				stGateway.sProvider = sProvider;
-				stResult.bConfigured = co_await ArchiveMgr::Instance().Select(stGateway, &OI::RpcData::GatewayKeyRow::iKeyVersion);
+				stResult.bConfigured = co_await ReadOrRevoke(stGateway, bRevoke);
 			}
 			else
 			{
 				Row stRow;
 				stRow.iMember = iMember;
 				stRow.sProvider = sProvider;
-				stResult.bConfigured = co_await ArchiveMgr::Instance().Select(stRow, &Row::iKeyVersion);
+				stResult.bConfigured = co_await ReadOrRevoke(stRow, bRevoke);
 			}
-		}
-		else if (sMethod == "DELETE")
-		{
-			const auto* pSql = bGateway ? "DELETE FROM gateway_keys WHERE provider=?" : "DELETE FROM provider_keys WHERE member=? AND provider=?";
-			co_await ArchiveMgr::Instance().Query(pSql, std::move(vParams));
-			stResult.bConfigured = false;
 		}
 		else
 		{
@@ -266,6 +267,12 @@ OI::Coro::TaskResult<ServiceStatus> ProviderKey::Manage(uint64_t iMember, bool b
 			}
 			const auto sSealed = Crypt(vKey, sContext, sKey, true);
 			OPENSSL_cleanse(sKey.data(), sKey.size());
+			std::vector<OI::Db::Parameter> vParams;
+			if (!bGateway)
+			{
+				vParams.emplace_back(iMember);
+			}
+			vParams.emplace_back(sProvider);
 			vParams.emplace_back(OI::Db::Parameter::Binary(sSealed));
 			vParams.emplace_back(iVersion);
 			const auto* pSql = bGateway

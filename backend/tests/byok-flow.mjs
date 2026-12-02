@@ -282,6 +282,13 @@ try {
   assert.deepEqual(compatibleCalls, Array(3).fill("RouteA/personal"));
   assert.equal(sql("SELECT COUNT(*) FROM model_route_usage WHERE member=" + fixtureMember), "0");
   await setRouteKey("RouteA", owner);
+  await setRouteKey("RouteA", other);
+  assert.equal((await call("GET", keyPath + "RouteA", owner)).data().configured, true);
+  assert.equal((await call("GET", keyPath + "RouteA", other)).data().configured, true);
+  assert.equal((await call("DELETE", keyPath + "RouteA", other)).data().configured, false);
+  assert.equal((await call("DELETE", keyPath + "RouteA", other)).data().configured, false);
+  assert.equal((await call("GET", keyPath + "RouteA", other)).data().configured, false);
+  assert.equal((await call("GET", keyPath + "RouteA", owner)).data().configured, true);
   const otherUpload = (await call("POST", keyPath + "RouteA", other)).data();
   const ownerAccount = (await call("GET", "/api/admin/accounts", owner)).data().accounts.find(row => row.username === admin.username);
   assert.ok(ownerAccount && ownerAccount.id !== account.id);
@@ -293,6 +300,11 @@ try {
   assert.ok(!(await getArchive()).providers.includes("RouteA"), "a missing gateway key must not borrow another member's key");
   await call("DELETE", keyPath + "RouteA", owner);
   for (const route of ["RouteA", "RouteB"]) await setGateway(route, gatewaySecrets[route]);
+  assert.equal((await call("DELETE", gatewayPath + "RouteA", owner)).data().configured, false);
+  assert.equal((await call("DELETE", gatewayPath + "RouteA", owner)).data().configured, false);
+  assert.equal((await call("GET", gatewayPath + "RouteA", owner)).data().configured, false);
+  assert.equal((await call("GET", gatewayPath + "RouteB", owner)).data().configured, true);
+  await setGateway("RouteA", gatewaySecrets.RouteA);
   for (const route of ["GPT", "DeepSeek"]) await setGateway(route, plain);
   rejectPlatformCall = true;
   const rejectedPlatform = await routeDraft("RouteB", other, 429);

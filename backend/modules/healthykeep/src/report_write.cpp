@@ -230,7 +230,7 @@ OI::Coro::Task ArchiveMgr::PersistReport(ArchivedReport& stReport, const ReportW
 	RequestError::Check(stInput.vConfirmDraftIds.size() <= 250, 400, "待确认草稿过多");
 	for (auto iDraft : stInput.vConfirmDraftIds)
 	{
-		stBatch.AddExpectAffected(1, "DELETE FROM pending_imports WHERE member=? AND source_id=?", {stReport.iMember, iDraft});
+		SourceStore::AddDeletePending(stBatch, stReport.iMember, iDraft);
 	}
 	if (bChanged)
 	{
@@ -266,12 +266,12 @@ OI::Coro::Task ArchiveMgr::PersistReport(ArchivedReport& stReport, const ReportW
 		for (auto iSourceId : vUsed)
 		{
 			vPending.erase(iSourceId);
-			stBatch.Add("UPDATE report_sources SET expires_at=0 WHERE id=? AND member=?", {iSourceId, stReport.iMember});
+			SourceStore::AddRetainSource(stBatch, stReport.iMember, iSourceId, false);
 		}
 	}
 	for (auto iSourceId : vPending)
 	{
-		stBatch.Add("DELETE FROM report_sources WHERE id=? AND member=? AND expires_at>0", {iSourceId, stReport.iMember});
+		SourceStore::AddDeleteStaged(stBatch, stReport.iMember, iSourceId, false);
 	}
 	SourceStore::RemoveUnreferenced(stBatch, stReport.iMember);
 	co_await Transaction(std::move(stBatch), 409, "报告版本已变更、来源已失效或无权操作");
