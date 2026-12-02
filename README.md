@@ -16,13 +16,16 @@ cmake --build build/service --target healthykeep
 根目录 CMake 是构建入口，`backend/CMakeLists.txt` 是兼容旧入口的 shim。可执行文件为 `backend/deploy/bin/healthykeep`。配置阶段从 `vendor/openidea` 复制框架到 `backend/.framework`，并从协议源生成模块和 SQL。先在 MySQL 8 中创建空库和可访问该库的业务账号，再将 `backend/module/mysql_script` 中由 `db.proto` 与 `report.proto` 导出的应用表 SQL 逐个导入该库。账号与审核状态保存在 MySQL，令牌保存在 Redis。例如，使用已配置身份的 MySQL 客户端：
 
 ```sh
-mysql -e "CREATE DATABASE IF NOT EXISTS healthykeep CHARACTER SET utf8mb4"
-for sql in backend/module/mysql_script/*.sql; do
-  mysql --database=healthykeep < "$sql" || break
-done
+(
+  set -e
+  mysql -e "CREATE DATABASE IF NOT EXISTS healthykeep CHARACTER SET utf8mb4"
+  for sql in backend/module/mysql_script/*.sql; do
+    mysql --database=healthykeep < "$sql"
+  done
+)
 ```
 
-以上循环仅用于空库初始化。已有部署先备份并核对结构，按部署版本差异增量导入生成的 `provider_keys.sql`、`report_metrics.sql`、`source_pages.sql`、`analysis_history.sql`、`pending_imports.sql` 和 `model_route_usage.sql`，不要重复执行全量初始化；检查命令退出状态和错误。再执行 `backend/tools/backfill-analysis-history.sql` 回填已有分析历史，检查退出状态；先确认生成目录包含所有所需 SQL。本项目不兼容或迁移原 SQLite 数据。
+以上循环仅用于空库初始化。已有部署先备份并核对结构，按部署版本差异增量导入生成的 `provider_keys.sql`、`report_metrics.sql`、`source_pages.sql`、`analysis_history.sql`、`pending_imports.sql`、`model_route_usage.sql` 和 `gateway_keys.sql`，不要重复执行全量初始化；检查命令退出状态和错误。再执行 `backend/tools/backfill-analysis-history.sql` 回填已有分析历史，检查退出状态；先确认生成目录包含所有所需 SQL。本项目不兼容或迁移原 SQLite 数据。
 
 将上一版业务库升级到摘要和趋势版本管理时，先备份并选定当前使用的库。使用已配置身份的 MySQL 客户端，从仓库根目录增量导入本次新增的表。
 
@@ -36,7 +39,7 @@ mysql --database="${HEALTHYKEEP_MYSQL_DATABASE:-healthykeep}" < backend/module/m
 
 ## 账号与管理员
 
-成员使用账号和密码注册，注册后须等待管理员审核通过才能登录。登录后令牌保存在 Redis，每次访问通过 GETEX 滑动续期（默认 30 分钟），并核对 MySQL 中的账号状态、随机盐和会话版本；空库重建后需重新登录。退出时撤销当前令牌，修改密码后所有会话失效，须重新登录。部署初始化时，先通过注册 API 创建待审核账号，再由部署管理员通过私有数据库连接按该用户名条件更新 `accounts` 的 `status` 和 `is_admin`。操作前先核对该用户名仅对应目标账号，执行后确认恰好一行受影响；不要提交真实账号名或连接凭据。管理员在账号菜单的「账号审核」页面通过或拒绝注册申请。审核期间公网试用入口已关闭。浏览器登录默认只记账号，也可选择不保存或记住账号和密码。选择记住密码时，浏览器使用不可导出的 Web Crypto 密钥加密并存入 IndexedDB；令牌与账密偏好独立。HTTPS 下令牌同样加密保存，使用本机 HTTP 开发入口时，令牌存放在同源 IndexedDB，每次操作仍由 Redis 校验。HTTP 下记住密码会降级为只记账号。浏览器禁用存储时，登录状态仅在当前页面有效；改密后清除已保存的旧密码。
+成员使用账号和密码注册，待管理员审核通过后才能登录；待审核和被拒绝的账号不能登录。管理员可批准为 `service_only`（档案服务与个人模型密钥）或 `approved`（默认，额外提供公共模型额度），也可调整档位或停用账号。审核不授予管理员身份。登录后令牌保存在 Redis，每次访问通过 GETEX 滑动续期（默认 30 分钟），并核对 MySQL 中的账号、随机盐和会话版本；空库重建后需重新登录。退出时撤销当前令牌，修改密码后所有会话失效，须重新登录。部署初始化时，先通过注册 API 创建账号，再由部署管理员通过私有数据库连接按该用户名条件设置 `accounts` 的 `is_admin`；如需使用公共模型额度，另行批准该账号为 `approved`。操作前先核对该用户名仅对应目标账号，执行后确认恰好一行受影响；不要提交真实账号名或连接凭据。管理员在账号菜单的「账号审核」页面选择档位、拒绝或停用账号。可用档位之间切换保留会话，权限实时生效；停用后旧会话失效，重新批准须重新登录。浏览器登录默认只记账号，也可选择不保存或记住账号和密码。选择记住密码时，浏览器使用不可导出的 Web Crypto 密钥加密并存入 IndexedDB；令牌与账密偏好独立。HTTPS 下令牌同样加密保存，使用本机 HTTP 开发入口时，令牌存放在同源 IndexedDB，每次操作仍由 Redis 校验。HTTP 下记住密码会降级为只记账号。浏览器禁用存储时，登录状态仅在当前页面有效；改密后清除已保存的旧密码。
 
 ## 本地运行
 
@@ -55,35 +58,30 @@ npm --prefix frontend/web run build
 node frontend/web/dev-server.mjs
 ```
 
-浏览器打开 http://127.0.0.1:8765。该开发服务默认监听本机 8765，把 `/api/` 转发到本机 8766；可分别通过 `HEALTHYKEEP_WEB_PORT` 和 `HEALTHYKEEP_API_PORT` 调整。生产环境应部署 `frontend/web/dist` 静态资源（参见 `frontend/web/nginx.conf.example`），由 Web 入口把 `/api/` 转发至业务服务。Linux 的 HTTP 17011 试用入口在审核期间已停止，业务 HTTP、MySQL 和 Redis 都仅监听回环地址。`/` 和 `/mobile/` 打开同一个跨端页面，`/desktop.html` 打开桌面增强工具。微信开发者工具导入 `frontend/wechat`。正式设备访问通过构建时的 `VITE_API_BASE_URL` 指向有效的 HTTPS 服务，微信后台还需配置 request 合法域名。审核期间公网入口仍关闭，真机验证尚未完成。
+浏览器打开 http://127.0.0.1:8765。该开发服务默认监听本机 8765，把 `/api/` 转发到本机 8766；可分别通过 `HEALTHYKEEP_WEB_PORT` 和 `HEALTHYKEEP_API_PORT` 调整。生产环境应部署 `frontend/web/dist` 静态资源（参见 `frontend/web/nginx.conf.example`），由 Web 入口把 `/api/` 转发至业务服务。`/` 和 `/mobile/` 打开同一个跨端页面，`/desktop.html` 打开桌面增强工具。微信开发者工具导入 `frontend/wechat`。正式设备访问通过构建时的 `VITE_API_BASE_URL` 指向有效的 HTTPS 服务，微信后台还需配置 request 合法域名。
 
 ## 模型转发
 
-档案页右上角显示账号和角色。账号菜单提供改密、个人模型密钥和退出功能，管理员还可审核账号。
+档案页右上角显示账号和角色。成员可在账号菜单管理自己的个人模型密钥。管理员在同一页面还可切换到「公共模型密钥」，按线路设置、更换或撤销平台凭据。账号审核另有管理员入口。
 
-已审核成员可浏览按大分组组织的小项目。管理员可创建标准、追加或撤回自定义关键词。已存报告再次打开时会按当前规则匹配，明细保留医院的原始项目名、数值、单位和参考范围。
+已获批成员可浏览按大分组组织的小项目。管理员可创建标准、追加或撤回自定义关键词。已存报告再次打开时会按当前规则匹配，明细保留医院的原始项目名、数值、单位和参考范围。
 
 每份体检报告各自记录体检人性别（男、女或未知）。指标标准的 `sexScope` 可设为通用、男性或女性，默认通用；管理员维护适用范围。查看和匹配报告时按该份报告的性别筛选标准，未知性别使用通用标准；没有匹配标准的原始项目仍保留。未提供性别时按未知处理。
 
 管理员可以手工输入关键词和可选单位，也可以从本人的未匹配项目开始。点击「AI 推荐标签」后，服务会把关键词、单位及标准目录发给所选模型。推荐结果供管理员核对，保存后才成为全局匹配规则。关键词冲突时项目保留原名待核对。管理员也可在标准库选择「批量归类」，查看当前档案的未匹配项目，本地严格匹配项可使用「选择全部可采用建议」，逐项核对目标、单位和适用性别后确认保存。存在同名不同单位或同报告归类歧义时需人工核对；保存逐项执行，失败项可修改重试。对尚无建议的项目选择模型并明确同意后，才会逐项发送检查名称、单位、体检人性别和适用标准目录请求 AI 推荐；每项可能消耗一次额度。推荐需勾选确认后才保存，并影响所有成员共用的标准库。
 
-内置平台线路向本机转发服务的 `/v1/chat/completions` 发请求；平台模型提供商密钥配置到转发进程。`backend/deploy/relay.yaml` 提供 LiteLLM Proxy 的线路示例：
+平台凭据由管理员本人通过可信 HTTPS 入口配置，接口为 `/api/admin/model-key?provider=...`，支持 GET、POST、PUT、DELETE。平台凭据单独加密保存在 `gateway_keys`，与成员的 `provider_keys` 独立；已有个人记录不会迁移为公共凭据。服务仅在进程内解密并向可信 HTTPS 上游注入授权，校验证书；不要将供应商密钥写入 nginx 配置、环境变量、命令行或日志，也不要使用旧 LiteLLM 转发示例。
 
-```sh
-python -m pip install 'litellm[proxy]'
-litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
-```
+内置线路默认使用提供商官方 HTTPS 端点；可通过 `HEALTHYKEEP_PLATFORM_DEEPSEEK_URL`、`HEALTHYKEEP_PLATFORM_GPT_URL` 和 `HEALTHYKEEP_PLATFORM_DEEPSEEK_FILES_URL` 配置可信 HTTPS 上游。管理员配置凭据时须确认线路及上游。`HEALTHYKEEP_GPT_DOCUMENTS=1` 或 `HEALTHYKEEP_DEEPSEEK_DOCUMENTS=1` 仅在上游支持兼容的内联文件格式时启用。
 
-为转发进程安全注入 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`。业务服务的 `HEALTHYKEEP_RELAY_PORT` 默认为 4000，`HEALTHYKEEP_DEEPSEEK_MODEL` 默认为 `family-deepseek`。设置 `HEALTHYKEEP_GPT_MODEL` 后开放 GPT 线路。能直接接收内联 PDF 和图片的兼容转发可启用 `HEALTHYKEEP_GPT_DOCUMENTS=1` 或 `HEALTHYKEEP_DEEPSEEK_DOCUMENTS=1`。
-
-可通过 `HEALTHYKEEP_MODEL_ROUTES` 指向 JSON 文件，添加多个 Chat Completions 兼容线路。以下无密钥示例使用占位的 HTTPS 平台转发地址；部署前替换为实际可访问、校验证书并由转发端注入平台凭据的地址。个人地址须为所选兼容提供商的 HTTPS 聊天端点，模型名须由该端点支持。业务进程和代理应信任上游证书；测试或私有 CA 可使用 `HEALTHYKEEP_PERSONAL_CA` 指向 CA 文件。
+可通过 `HEALTHYKEEP_MODEL_ROUTES` 指向 JSON 文件，添加多个 Chat Completions 兼容线路。将以下无密钥模板保存到仓库外仅当前用户可读的私有配置文件，例如 `"$HOME/.config/healthykeep/model-routes.json"`；创建目录并限制权限后再填写实际配置，不要提交该文件。示例使用占位的 HTTPS 平台转发地址；部署前替换为管理员确认可信、实际可访问且证书有效的 HTTPS 上游地址。个人地址须为所选兼容提供商的 HTTPS 聊天端点，模型名须由该端点支持。业务进程和代理应信任上游证书；测试或私有 CA 可使用 `HEALTHYKEEP_PERSONAL_CA` 指向 CA 文件。
 
 ```json
 {
   "routes": [
     {
       "id": "ClinicA",
-      "platformUrl": "https://relay.example.com/clinic-a/v1/chat/completions",
+      "platformUrl": "https://api.example.com/clinic-a/v1/chat/completions",
       "platformModel": "clinic-a-model",
       "personalUrl": "https://api.openai.com/v1/chat/completions",
       "personalModel": "gpt-4.1-mini",
@@ -91,7 +89,7 @@ litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
     },
     {
       "id": "ClinicB",
-      "platformUrl": "https://relay.example.com/clinic-b/v1/chat/completions",
+      "platformUrl": "https://api.example.com/clinic-b/v1/chat/completions",
       "platformModel": "clinic-b-model",
       "personalUrl": "https://api.example.com/v1/chat/completions",
       "personalModel": "compatible-model",
@@ -102,30 +100,30 @@ litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
 ```
 
 ```sh
-export HEALTHYKEEP_MODEL_ROUTES=/etc/healthykeep/model-routes.json
+mkdir -p "$HOME/.config/healthykeep"
+chmod 700 "$HOME/.config/healthykeep"
+# 保存并编辑上面的模板后执行
+chmod 600 "$HOME/.config/healthykeep/model-routes.json"
+export HEALTHYKEEP_MODEL_ROUTES="$HOME/.config/healthykeep/model-routes.json"
 ```
 
 `id` 为 1–32 个 ASCII 字母、数字、连字符或下划线，作为界面显示名、密钥和用量的稳定标识；ID 忽略大小写后不得重复，也不得与内置 `DeepSeek`、`GPT` 重名，冲突会使启动失败。不要在 URL 或配置文件中写入密钥。`documents` 表示该线路的平台和个人端点都接受兼容的内联 PDF 和图片；仅在两者都支持时启用。配置在启动时读取，修改后重启。更换线路的地址或模型时保留 ID 会继续使用该 ID 下已存的个人密钥和当天额度；需新隔离时使用新 ID。内置线路仍沿用原有环境变量和默认行为。
 
-平台额度使用 DeepSeek 原生文件识别时，先在同一回环端口配置下列三条路由，再为 HealthyKeep 业务服务设置 `HEALTHYKEEP_DEEPSEEK_FILE_RELAY=1`。转发仅供可信本机进程使用，向固定的 DeepSeek HTTPS 上游注入平台密钥并校验证书。聊天路由须逐块转发 SSE，使用 nginx 时设置 `proxy_buffering off`。
+DeepSeek 原生文件识别通过可信 HTTPS 上游上传、复用并删除提供商文件，服务在进程内添加对应线路的授权头。代理配置只能包含无凭据的地址等路由信息。
 
-| 本机路由 | DeepSeek HTTPS 上游 |
-| --- | --- |
-| `POST /deepseek/files` | `POST https://api.deepseek.com/files` |
-| `DELETE /deepseek/files/{id}` | `DELETE https://api.deepseek.com/files/{id}` |
-| `POST /deepseek/chat/completions` | `POST https://api.deepseek.com/v1/chat/completions` |
+Linux 业务进程和密钥轮换工具会禁用 core dump。使用真实凭据时，为它们配置独立的无 swap 服务环境，例如在使用 cgroup v2 的 systemd 单元设置 `MemorySwapMax=0` 并验证生效。有 swap 且无法按服务禁用时，设置 `HEALTHYKEEP_LOCK_MEMORY=1` 并为该服务提供足以覆盖峰值的 memlock 限额。此模式在锁定内存失败时停止启动。轮换工具使用相同保护。
 
-每位成员的每条平台线路每天最多有 12 次识别模型调用，每次调用原子计数。服务先校验单份原件最多 8 MiB，在上传 PDF 到模型提供商前预留首轮额度。已用完额度返回 429。识别通常用两次调用，有分歧时再用一次。转发上传端点还需为 multipart 请求头和表单字段留出空间。
+每位成员的每条平台线路每天最多有 12 次识别模型调用，每次调用原子计数。服务先校验单份原件最多 8 MiB，在上传 PDF 到模型提供商前预留首轮额度。已用完额度返回 429。识别通常用两次调用，有分歧时再用一次。上传端点还需为 multipart 请求头和表单字段留出空间。
 
 升级到线路额度版本时，先备份并增量导入 `model_route_usage.sql`，再统一切换所有业务写入进程；新旧版本不要同时处理模型请求。每条线路当天首次计数时继承该成员旧版同用途当日共享用量，避免升级重置额度；后续按线路分别计数，北京时间次日开始独立计算。保留旧 `usage` 和 `recognition_usage` 表供升级当天继承。
 
 报告识别、指标趋势分析和标准标签推荐共用服务端维护的提示词配置文件。默认路径为 `backend/deploy/config/model-prompts.json`，可通过 `HEALTHYKEEP_PROMPTS` 指定其他路径。更新提示词后重启 HealthyKeep 业务服务即可生效。
 
-个人模型密钥的服务端接口按成员和提供商隔离；已配置个人密钥时使用该线路的个人凭据，失败不会自动回退平台额度。未配置时仍使用平台转发线路。HTTP 17011 不支持管理个人密钥，也不能使用已配置的个人模型；请勿在聊天中发送密钥。在 HTTPS Web 入口登录后，从右上角账号菜单进入「个人模型密钥」，选择线路后保存或撤销；模型选择处显示个人密钥或平台额度。个人密钥目录始终提供「ChatGPT (OpenAI API)」（内部线路名 GPT）；保存个人密钥后可使用，既无个人密钥也无平台配置时不显示为可调用线路。端到端验证进度见[交接记录](todo.md)。
+个人模型密钥的服务端接口按成员和提供商隔离；已配置个人密钥时使用该线路的个人凭据，失败不会自动回退平台额度。未配置或撤销个人密钥时，仅审核通过且平台线路可用的账号可以使用平台额度；否则不能回退到平台线路。请勿在聊天中发送密钥。在 HTTPS Web 入口登录后，从右上角账号菜单进入「个人模型密钥」，选择线路后保存或撤销；模型选择处显示个人密钥或平台额度。个人密钥目录始终提供「ChatGPT (OpenAI API)」（内部线路名 GPT）；保存个人密钥后可使用，既无个人密钥也无可用平台额度时不能调用该线路。端到端验证进度见[交接记录](todo.md)。
 
 启用个人密钥需要可信 HTTPS nginx 终止客户端 TLS，业务端口只允许可信代理访问。参考 [HTTPS nginx 示例](frontend/web/nginx-byok.conf.example)：在受限权限的独立配置文件中设置 `proxy_set_header X-HealthyKeep-Tls`，值与业务进程的 `HEALTHYKEEP_TLS_PROXY_TOKEN` 一致，至少 32 字符；不得接受客户端传入的同名头。HTTP 代理必须清空该头。个人模型请求经 HTTPS 直连提供商；自定义 `HEALTHYKEEP_PERSONAL_GPT_URL` 或 `HEALTHYKEEP_PERSONAL_DEEPSEEK_URL` 时也必须使用 HTTPS。
 
-通过安全环境注入设置当前正整数版本 `HEALTHYKEEP_KEY_VERSION`（默认 1）和对应 `HEALTHYKEEP_KEY_MASTER_<n>`（64 位十六进制字符串）。保留所有仍被密文引用的旧版本根密钥；注册时生成的成员随机 digest 与根密钥分域派生上传和存储 AES 密钥。存储采用 AES-256-GCM，封装为 12 字节 IV、16 字节 TAG、密文，按成员和提供商关联版本。轮换时先切换所有写入进程到新版本，保留新旧根密钥，再运行 `python3 backend/tools/rotate-provider-keys.py`；工具逐条重加密并核验。运行环境需安装 Python 的 `PyMySQL` 和 `cryptography`，安全注入 `HEALTHYKEEP_KEY_VERSION`、新旧 `HEALTHYKEEP_KEY_MASTER_<n>` 和上文 MySQL 环境变量（可选 CA）；备份并确认所有记录已迁移后再停用旧根密钥。根密钥、代理令牌和提供商密钥不得写入仓库、日志或错误输出。
+通过安全环境注入设置当前正整数版本 `HEALTHYKEEP_KEY_VERSION`（默认 1）和对应 `HEALTHYKEEP_KEY_MASTER_<n>`（64 位十六进制字符串）。保留所有仍被密文引用的旧版本根密钥；注册时生成的成员随机 digest 与根密钥分域派生上传和存储 AES 密钥。存储采用 AES-256-GCM，封装为 12 字节 IV、16 字节 TAG、密文，按成员和提供商关联版本。轮换时先切换所有写入进程到新版本，保留新旧根密钥，再运行 `python3 backend/tools/rotate-provider-keys.py`；工具在同一事务中重加密并核验个人表与公共表，全部成功后提交，失败回滚。运行环境需安装 Python 的 `PyMySQL` 和 `cryptography`，安全注入 `HEALTHYKEEP_KEY_VERSION`、新旧 `HEALTHYKEEP_KEY_MASTER_<n>` 和上文 MySQL 环境变量（可选 CA）；备份并确认所有记录已迁移后再停用旧根密钥。根密钥、代理令牌和提供商密钥不得写入仓库、日志或错误输出。
 
 同一成员、同一天的同一规范化原名按一条指标合并：不存在则新增，已有空字段可补全，完全重复忽略。如果原值、单位或参考范围存在不同的非空值，整批返回 409，需打开原报告编辑修正。空名称行忽略；有名称但暂无结果的项目可保留待补。
 
@@ -135,11 +133,11 @@ export HEALTHYKEEP_MODEL_ROUTES=/etc/healthykeep/model-routes.json
 
 在「照片 / PDF 识别录入」可多选 JPEG、PNG、WebP 照片，也可与 PDF 加入同一批次。一次或分次添加均可，每批累计最多 10 份，每份最多 8 MiB。每份原件单独存档。常规报告的识别副本以约 100 KB 为目标，优先压缩图片并保留 PDF 文字层。CT 或核磁照片可逐张勾选「保留原图」，同批的普通文件仍按常规方式处理。在桌面增强工具选择文字模型时，可核对本机 OCR 或粘贴的报告文字，授权后发送文字。
 
-服务逐份独立解析两次，遇到分歧最多复核一次，日期和性别也参与核对。性别无法确认时记为未知。平台额度按成员和线路计算，每天识别 12 次、分析 5 次，每次实际模型请求计一次。个人模型使用提供商的额度。体检日期上限与额度切换均按北京时间计算。AI 推荐标准仅提供适用于该报告性别的项目，通用项目仍适用于男女。
+服务逐份独立解析两次，遇到分歧最多复核一次，日期和性别也参与核对。性别无法确认时记为未知。公共模型额度仅供审核通过的账号使用，按成员和线路计算，每天识别 12 次、分析 5 次，每次实际模型请求计一次。个人模型使用提供商的额度。体检日期上限与额度切换均按北京时间计算。AI 推荐标准仅提供适用于该报告性别的项目，通用项目仍适用于男女。
 
-个人 GPT 线路可发送内联 PDF 和图片，所选个人模型须支持文件输入；平台 GPT 须开启 `HEALTHYKEEP_GPT_DOCUMENTS=1` 并由转发端支持相同的 Chat Completions 文件格式。个人 DeepSeek 和开启原生文件转发的平台 DeepSeek 均可用 `deepseek-flash` 识别文件。JPEG、PNG、WebP 图片内联发送。每份 PDF 只向提供商上传一次，按富版式解析并设置一小时到期。独立识别与复核复用同一文件 ID，结束后通过框架 HTTP 客户端发送无正文 DELETE 清理文件。提供商的 PDF 解析按页收费。
+个人 GPT 线路可发送内联 PDF 和图片，所选个人模型须支持文件输入；平台 GPT 须开启 `HEALTHYKEEP_GPT_DOCUMENTS=1` 并由上游支持相同的 Chat Completions 文件格式。个人 DeepSeek 和平台 DeepSeek 均可用 `deepseek-flash` 识别文件。JPEG、PNG、WebP 图片内联发送。每份 PDF 只向提供商上传一次，按富版式解析并设置一小时到期。独立识别与复核复用同一文件 ID，结束后通过框架 HTTP 客户端发送无正文 DELETE 清理文件。提供商的 PDF 解析按页收费。
 
-同一份 PDF 的单次草稿中，同名同单位且结果、参考范围数值等价的重复项会合并，例如 `0.460` 与 `0.46`、`0.40～0.50 L/L` 与 `0.4~0.5 L/L`。保留首条原文和首个有效页码；旧待确认草稿读取时也适用。结果、单位、参考上下界、比较符或范围附带的文字有实际差异时保留供核对，不能自动覆盖。不同原件仍按原有同日归档规则处理，不跨来源应用新增的参考范围等价规则。
+同一份 PDF 的单次草稿中，同名同单位且结果、参考范围数值等价的重复项会合并，例如虚构指标“示例浓度”的 `12.00` 与 `12.0`、`10.0～15.0 mg/L` 与 `10~15 mg/L`。保留首条原文和首个有效页码；旧待确认草稿读取时也适用。结果、单位、参考上下界、比较符或范围附带的文字有实际差异时保留供核对，不能自动覆盖。不同原件仍按原有同日归档规则处理，不跨来源应用新增的参考范围等价规则。
 
 同意发送后，每份照片或 PDF 都会获得自己的来源编号。服务接收识别请求后，返回档案不影响已启动的任务。成功结果按来源保存到「核对未确认表单」，同一成员重新登录后可逐份核对、保存或丢弃。确认保存时才写入正式报告，同一天的多份表单按现有的指标合并和冲突规则处理。删除草稿会保留仍被正式报告引用的原件。服务进程重启后，已保存的草稿仍可读取，进行中的识别任务需要重新提交。请勿将文件、表单内容或凭据写入日志。
 
