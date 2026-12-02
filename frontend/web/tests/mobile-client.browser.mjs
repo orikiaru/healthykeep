@@ -7,6 +7,43 @@ import { preview } from 'vite'
 const require = createRequire(import.meta.url)
 const metric = value => ({ code: 'fixture-metric', name: '模拟指标', value, parsed: {kind:'number', number:Number(value)}, unit: 'U', reference: '1～8' })
 
+test('本地会话读取未返回时，表单可见并能手动登录', async () => {
+  const server = await preview({ root:fileURLToPath(new URL('../', import.meta.url)), configFile:false, logLevel:'error', preview:{host:'127.0.0.1',port:0} })
+  const browser = await require('playwright').chromium.launch({channel:process.env.HK_BROWSER_CHANNEL || undefined})
+  const page = await browser.newPage()
+  let logins = 0
+  try {
+    await page.addInitScript(() => {
+      const open = IDBFactory.prototype.open
+      let held = false
+      IDBFactory.prototype.open = function(name, ...args) {
+        if (name !== 'healthykeep.credentials' || held) return open.call(this,name,...args)
+        held = true
+        return new EventTarget() // The first read never reports success or failure.
+      }
+    })
+    await page.route('**/api/**', async route => {
+      const req = route.request(), path = new URL(req.url()).pathname
+      if (path === '/api/auth/token') {
+        ++logins
+        assert.equal(req.headers().authorization, undefined)
+        return route.fulfill({json:{token:'synthetic-new-session'}})
+      }
+      if (path === '/api/archive') {
+        assert.equal(req.headers().authorization,'Bearer synthetic-new-session')
+        return route.fulfill({json:{member:'合成账号',reports:[],providers:[]}})
+      }
+      return route.fulfill({json:{entries:[],sources:[]}})
+    })
+    await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/#/pages/login/index')
+    await page.locator('input:not([type=password])').fill('合成账号')
+    await page.locator('input[type=password]').fill('fixture-password')
+    await page.getByText('登录',{exact:true}).click()
+    await page.getByText('手动录入',{exact:true}).waitFor({timeout:5000})
+    assert.equal(logins, 1)
+  } finally { await browser.close(); await server.close() }
+})
+
 test('默认入口使用共享页面，指标分析须同意，历史详情按需读取，编辑和桌面工具沿用同一登录', async () => {
   const server = await preview({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } })
   const origin = 'http://127.0.0.1:' + server.httpServer.address().port

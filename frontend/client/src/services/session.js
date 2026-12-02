@@ -56,9 +56,10 @@ function errorText(data) {
 }
 
 export async function request(path, body, method = body === undefined ? 'GET' : 'POST', options = {}) {
-  await restoreSession()
+  const anonymous = method === 'POST' && (path === '/api/auth/token' || path === '/api/auth/register')
+  if (!anonymous) await restoreSession()
   const origin = apiOrigin()
-  const sentToken = token
+  const sentToken = anonymous ? '' : token
   const header = { ...options.headers, ...(sentToken ? { Authorization: 'Bearer ' + sentToken } : {}) }
   // #ifdef H5
   if (options.onProgress) {

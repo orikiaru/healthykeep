@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { test } = require('node:test')
 const { createDecipheriv } = require('node:crypto')
+const { runInNewContext } = require('node:vm')
 
 const project = join(__dirname, '..')
 const read = name => readFileSync(join(project, name), 'utf8')
@@ -24,9 +25,62 @@ test('微信工具打开编译产物，首页唯一按钮进入共享登录页',
   const login = generated('pages/login/index.wxml')
   assert.match(login, /<view\b[^>]*class="[^"]*\bauth-panel\b[^"]*"[^>]*>[\s\S]*?<form\b[\s\S]*?password[\s\S]*?<\/form><\/view>/)
   assert.doesNotMatch(login, /<form\b[^>]*class="[^"]*\bauth-panel\b/)
+  assert.doesNotMatch(login.match(/<form\b[^>]*>/)[0], /wx:(?:if|elif|else)/)
+  assert.doesNotMatch(login, /正在检查登录状态/)
+  const panelStyle = generated('app.wxss').match(/\.auth-panel\s*\{([^}]+)\}/)[1]
+  assert.match(panelStyle, /(?:^|;)\s*display\s*:\s*block\b/)
+  assert.match(panelStyle, /(?:^|;)\s*width\s*:\s*100%/)
   assert.match(generated('pages/archive/index.wxml'), /手动录入/)
   assert.doesNotMatch(generated('pages/archive/index.wxml'), /完整档案工具/)
   assert.equal(config.setting.urlCheck, true)
+})
+
+test('微信没有返回存储回调时可手动登录，迟到的旧令牌不会覆盖新会话', {timeout:6000}, async () => {
+  function load(name, dependencies) {
+    const exports = {}
+    runInNewContext(generated('services/' + name + '.js'), { exports, setTimeout, clearTimeout,
+      require(path) { assert.ok(Object.hasOwn(dependencies, path), path); return dependencies[path] },
+    })
+    return exports
+  }
+  const reads = [], requests = []
+  const wx = {
+    canIUse: () => true,
+    getDeviceInfo: () => ({platform:'devtools'}),
+    getAccountInfoSync: () => ({miniProgram:{envVersion:'develop'}}),
+    getStorage(options) { reads.push(options) },
+    setStorage(options) { assert.equal(options.encrypt, true); options.success({}) },
+  }
+  const vendor = { wx$1: wx, index: { request(options) {
+    requests.push(options)
+    options.success({ statusCode:200, data:{} })
+  } } }
+  const dependencies = { '../common/vendor.js':vendor }
+  const credentials = load('credentials', dependencies)
+  const session = load('session', {...dependencies, './origin.js':load('origin', {}), './credentials.js':credentials})
+  const timeoutRead = credentials.readToken()
+  const restoring = session.restoreSession()
+  assert.equal(reads.length, 2)
+  assert.ok(reads.every(options => options.encrypt && options.key === 'loginSession'))
+  const login = session.request('/api/auth/token', {username:'fixture',password:'fixture-password'})
+  assert.equal(requests.length, 1, '手动登录立即发出请求')
+  assert.equal(requests[0].header.Authorization, undefined)
+  await login
+  await session.setSession('new-fixture')
+  reads[1].success({data:'old-fixture'})
+  assert.equal(await restoring, true)
+  await session.request('/api/archive')
+  assert.equal(requests[1].header.Authorization, 'Bearer new-fixture')
+  assert.equal(await timeoutRead, '')
+  reads[0].success({data:'too-late'})
+  const saved = session.restoreSession()
+  assert.equal(await saved, true)
+  const reload = load('session', {...dependencies, './origin.js':load('origin', {}), './credentials.js':credentials})
+  const autoLogin = reload.restoreSession()
+  reads[2].success({data:'saved-fixture'})
+  assert.equal(await autoLogin, true)
+  await reload.request('/api/archive')
+  assert.equal(requests[2].header.Authorization, 'Bearer saved-fixture')
 })
 
 test('仅开发版模拟器自动使用本机 WSL，手机需要显式 HTTPS 服务', async () => {

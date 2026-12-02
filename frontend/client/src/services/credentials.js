@@ -6,9 +6,13 @@ const emptyPreference = () => ({ mode: 'account', username: '', password: '' })
 
 function wechatStorage(method, options) {
   // #ifdef MP-WEIXIN
-  return new Promise(resolve => wx[method]({
-    ...options, success: result => resolve(result), fail: () => resolve(null)
-  }))
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), 1500)
+    function finish(result) { clearTimeout(timer); resolve(result) }
+    try {
+      wx[method]({ ...options, success: finish, fail: () => finish(null), complete: () => finish(null) })
+    } catch { finish(null) }
+  })
   // #endif
 }
 
