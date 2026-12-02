@@ -20,6 +20,14 @@ function appFile(path) {
 
 export async function choose(kind, remaining) {
   try {
+    if (kind === 'mixed') {
+      let fileSource = '从系统文件选择'
+      // #ifdef MP-WEIXIN
+      fileSource = '从聊天选择文件'
+      // #endif
+      const source = await call(uni.showActionSheet, { itemList: [fileSource, '从相册选择或拍照'] })
+      if (source.tapIndex === 1) kind = 'image'
+    }
     let items
     if (kind !== 'image') {
       // #ifdef MP-WEIXIN

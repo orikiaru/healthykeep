@@ -1,4 +1,4 @@
-"""Re-encrypt member provider credentials under HEALTHYKEEP_KEY_VERSION.
+"""Re-encrypt personal and gateway credentials under HEALTHYKEEP_KEY_VERSION.
 
 Requires PyMySQL and cryptography. Switch all writers to the new version first,
 retaining the old master keys until this command completes successfully.
@@ -7,20 +7,40 @@ import hashlib
 import hmac
 import os
 import secrets
+import sys
+from ctypes import CDLL, c_ulong
 
 import pymysql
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
-def member_cipher(version, member, digest):
+def storage_cipher(version, identity):
     master = os.environ[f"HEALTHYKEEP_KEY_MASTER_{version}"].lower()
     if len(master) != 64 or len(bytes.fromhex(master)) != 32:
         raise ValueError("Invalid master key configuration")
-    identity = b"HealthyKeep/member/" + str(member).encode() + b"/" + digest
     return AESGCM(hmac.digest(master.encode("ascii"), identity, hashlib.sha256))
 
 
+def reencrypt(sealed, identity, aad, old_version, version):
+    old = storage_cipher(old_version, identity)
+    plain = old.decrypt(sealed[:12], sealed[28:] + sealed[12:28], aad)
+    new = storage_cipher(version, identity)
+    iv = secrets.token_bytes(12)
+    encrypted = new.encrypt(iv, plain, aad)
+    if not hmac.compare_digest(plain, new.decrypt(iv, encrypted, aad)):
+        raise ValueError("Credential verification failed")
+    return iv + encrypted[-16:] + encrypted[:-16]
+
+
 def rotate():
+    # Linux prctl(PR_SET_DUMPABLE, 0) also disables piped core dumps.
+    libc = CDLL(None)
+    if libc.prctl(4, c_ulong(0), c_ulong(0), c_ulong(0), c_ulong(0)) != 0:
+        raise RuntimeError("Could not disable core dumps")
+    if os.environ.get("HEALTHYKEEP_LOCK_MEMORY") == "1":
+        # MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT
+        if libc.mlockall(1 | 2 | 4) != 0:
+            raise RuntimeError("Could not lock process memory")
     version = int(os.environ["HEALTHYKEEP_KEY_VERSION"])
     if not 0 < version <= 0xffffffff:
         raise ValueError("Invalid target version")
@@ -32,6 +52,7 @@ def rotate():
                          database=os.environ.get("HEALTHYKEEP_MYSQL_DATABASE", "healthykeep"),
                          ssl_ca=ca, ssl_verify_cert=bool(ca), ssl_verify_identity=bool(ca))
     count = 0
+    gateway_count = 0
     with db, db.cursor() as cursor:
         while True:
             cursor.execute("SELECT k.member,k.provider,k.sealed,k.key_version,m.digest "
@@ -39,22 +60,37 @@ def rotate():
                            "WHERE k.key_version<>%s LIMIT 1 FOR UPDATE", (version,))
             row = cursor.fetchone()
             if row is None:
-                db.commit()
                 break
             member, provider, sealed, old_version, digest = row
-            old = member_cipher(old_version, member, digest)
-            plain = old.decrypt(sealed[:12], sealed[28:] + sealed[12:28], provider)
-            new = member_cipher(version, member, digest)
-            iv = secrets.token_bytes(12)
-            encrypted = new.encrypt(iv, plain, provider)
-            if not hmac.compare_digest(plain, new.decrypt(iv, encrypted, provider)):
-                raise ValueError("Credential verification failed")
+            identity = b"HealthyKeep/member/" + str(member).encode() + b"/" + digest
+            updated = reencrypt(sealed, identity, provider, old_version, version)
             cursor.execute("UPDATE provider_keys SET sealed=%s,key_version=%s WHERE member=%s AND provider=%s",
-                           (iv + encrypted[-16:] + encrypted[:-16], version, member, provider))
-            db.commit()
+                           (updated, version, member, provider))
+            if cursor.rowcount != 1:
+                raise ValueError("Credential update failed")
             count += 1
-    print(f"Rotated {count} credential(s) to version {version}.")
+        while True:
+            cursor.execute("SELECT provider,sealed,key_version FROM gateway_keys "
+                           "WHERE key_version<>%s LIMIT 1 FOR UPDATE", (version,))
+            row = cursor.fetchone()
+            if row is None:
+                break
+            provider, sealed, old_version = row
+            provider_bytes = provider if isinstance(provider, bytes) else provider.encode("utf-8")
+            updated = reencrypt(sealed, b"HealthyKeep/gateway/" + provider_bytes,
+                                b"gateway:" + provider_bytes, old_version, version)
+            cursor.execute("UPDATE gateway_keys SET sealed=%s,key_version=%s WHERE provider=%s",
+                           (updated, version, provider))
+            if cursor.rowcount != 1:
+                raise ValueError("Credential update failed")
+            gateway_count += 1
+        db.commit()
+    print(f"Rotated {count} personal and {gateway_count} gateway credential(s).")
 
 
 if __name__ == "__main__":
-    rotate()
+    try:
+        rotate()
+    except Exception as error:
+        # Driver exceptions may include values supplied by the remote server.
+        sys.exit(f"Credential rotation failed ({type(error).__name__}).")

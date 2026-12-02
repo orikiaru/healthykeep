@@ -2,6 +2,7 @@
 import { computed, markRaw, ref } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import BrandHeader from '../../components/BrandHeader.vue'
+import AiProgress from '../../components/AiProgress.vue'
 import ReportEditor from '../archive/ReportEditor.vue'
 import { request, restoreSession } from '../../services/session.js'
 import { backToArchive } from '../../services/navigation.js'
@@ -102,12 +103,12 @@ onShow(() => { visible = true; startPolling() })
 onHide(() => { visible = false; clearInterval(poll) })
 onUnload(() => { live = false; clearInterval(poll) })
 
-async function choose(kind) {
+async function choose() {
   if (choosing.value || started.value || !remainingSlots.value) return
   choosing.value = true
   status.value = ''
   try {
-    const files = await chooseReportFiles(kind, remainingSlots.value)
+    const files = await chooseReportFiles('mixed', remainingSlots.value)
     if (!live || !files.length) return
     rows.value.push(...files.map(file => queueRow(markRaw(file), ++nextKey)))
     agreed.value = false
@@ -234,8 +235,7 @@ function size(bytes) { return (bytes / 1024).toFixed(1) + ' KB' }
         </template>
         <template v-else>
           <view class="actions">
-            <button class="client-primary" :disabled="choosing || started || !remainingSlots" @click="choose('mixed')">选择照片或 PDF</button>
-            <button class="client-quiet" :disabled="choosing || started || !remainingSlots" @click="choose('image')">选择照片</button>
+            <button class="client-primary" :disabled="choosing || started || !remainingSlots" @click="choose">选择照片或 PDF</button>
             <button class="client-quiet" @click="showPending">待确认表单{{ listLoaded ? '（' + pending.length + '）' : '' }}</button>
           </view>
           <view class="note">已选 {{ rows.length }} / {{ maxReportFiles }} 份。可多选或分次追加照片和 PDF，每份最多 8 MB，逐份识别、核对。</view>
@@ -266,7 +266,8 @@ function size(bytes) { return (bytes / 1024).toFixed(1) + ' KB' }
               <button v-if="!started" class="client-quiet" :disabled="choosing" @click="removeRow(row)">移除</button>
             </view>
             <textarea v-if="row.reviewText" class="review-text" disabled :maxlength="-1" :value="row.reviewText" />
-            <text>{{ row.state === 'recognizing' && row.progress?.round ? '第 ' + row.progress.round + ' 轮 · ' : '' }}{{ states[row.state] }}</text>
+            <text>{{ states[row.state] }}</text>
+            <AiProgress v-if="row.state === 'recognizing'" :state="row.progress" />
             <text v-if="row.state === 'done' && row.draft.day"> · 体检日期 {{ row.draft.day }}</text>
             <view v-if="row.error" class="error">{{ row.error }}</view>
             <button v-if="row.state === 'queued'" class="client-quiet" @click="row.state = 'cancelled'">取消排队</button>

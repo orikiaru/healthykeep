@@ -141,7 +141,7 @@ OI::Coro::TaskResult<ServiceStatus> AuthService::Login(OI::RpcData::AccountCrede
 		RequestError::Check(stAccount.FromDbMap(stRows.vRows[0].mCells), 503, "账户数据错误");
 		auto sHash = co_await PasswordHash(std::move(stCredentials.sPassword), stAccount.sPasswordSalt);
 		RequestError::Check(HashEqual(sHash, stAccount.sPasswordHash), 401, "用户名或密码错误");
-		RequestError::Check(stAccount.sStatus == "approved", 403, "账户尚未获批");
+		RequestError::Check((stAccount.sStatus == "approved" || stAccount.sStatus == "service_only"), 403, "账户尚未获批");
 		std::string sToken = RandomHex(32);
 		std::string sKey = "healthykeep:session:" + MemberCredential::Digest(sToken);
 		std::string sValue = std::to_string(stAccount.iMemberId) + ":" + SessionFingerprint(stAccount.sPasswordSalt, stAccount.iSessionVersion);
@@ -150,7 +150,7 @@ OI::Coro::TaskResult<ServiceStatus> AuthService::Login(OI::RpcData::AccountCrede
 		auto stRedis = co_await OI::Redis::CallRedis(std::move(vCommand));
 		RequestError::Check(stRedis.GetRet() == OI_OK && stRedis.pReply && stRedis.pReply->type == REDIS_REPLY_STATUS, 503, "会话服务不可用");
 		stResult.sToken = std::move(sToken);
-		stResult.bIsAdmin = stAccount.bIsAdmin;
+		stResult.bIsAdmin = stAccount.sStatus == "approved" && stAccount.bIsAdmin;
 		co_return ServiceStatus{};
 	}
 	catch (const std::exception& stError)
@@ -180,7 +180,7 @@ OI::Coro::TaskResult<uint64_t> AuthService::Authenticate(const std::string& sTok
 	AccountRow stAccount;
 	stAccount.iMemberId = iMemberId;
 	const bool bFound = co_await ArchiveMgr::Instance().Select(stAccount, &AccountRow::sStatus, &AccountRow::iSessionVersion, &AccountRow::sPasswordSalt, &AccountRow::bIsAdmin);
-	if (!bFound || stAccount.sStatus != "approved" || !stAccount.iSessionVersion || !HashEqual(sValue.substr(iSplit + 1), SessionFingerprint(stAccount.sPasswordSalt, stAccount.iSessionVersion)))
+	if (!bFound || (stAccount.sStatus != "approved" && stAccount.sStatus != "service_only") || !stAccount.iSessionVersion || !HashEqual(sValue.substr(iSplit + 1), SessionFingerprint(stAccount.sPasswordSalt, stAccount.iSessionVersion)))
 	{
 		co_await AuthenticateRedis();
 		int64_t iDeleted = 0;
@@ -190,7 +190,7 @@ OI::Coro::TaskResult<uint64_t> AuthService::Authenticate(const std::string& sTok
 	}
 	if (pIsAdmin)
 	{
-		*pIsAdmin = stAccount.bIsAdmin;
+		*pIsAdmin = stAccount.sStatus == "approved" && stAccount.bIsAdmin;
 	}
 	co_return iMemberId;
 }
@@ -224,7 +224,7 @@ OI::Coro::TaskResult<ServiceStatus> AuthService::ChangePassword(const std::strin
 		AccountRow stAccount;
 		stAccount.iMemberId = iMemberId;
 		const bool bFound = co_await ArchiveMgr::Instance().Select(stAccount, &AccountRow::sStatus, &AccountRow::sPasswordSalt, &AccountRow::sPasswordHash, &AccountRow::iSessionVersion);
-		RequestError::Check(bFound && stAccount.sStatus == "approved", 401, "账户不可用");
+		RequestError::Check(bFound && (stAccount.sStatus == "approved" || stAccount.sStatus == "service_only"), 401, "账户不可用");
 		auto sOldHash = co_await PasswordHash(std::move(stChange.sCurrentPassword), stAccount.sPasswordSalt);
 		RequestError::Check(HashEqual(sOldHash, stAccount.sPasswordHash), 403, "原密码错误");
 		stAccount.sPasswordSalt = RandomHex(16);
@@ -235,7 +235,7 @@ OI::Coro::TaskResult<ServiceStatus> AuthService::ChangePassword(const std::strin
 		OI::Db::BoundSql stUpdate;
 		const auto iCode = OI::Db::BuildUpdateByKey(stAccount.DbTableName(), stAccount, stUpdate, &AccountRow::sPasswordSalt, &AccountRow::sPasswordHash, &AccountRow::iSessionVersion);
 		RequestError::Check(iCode == OI_OK, 500, "密码更新映射错误");
-		stUpdate.sSql += " AND password_hash=? AND session_version=? AND status='approved'";
+		stUpdate.sSql += " AND password_hash=? AND session_version=? AND status IN ('approved','service_only')";
 		stUpdate.vParameters.emplace_back(sOldHash);
 		stUpdate.vParameters.emplace_back(iVersion);
 		OI::Db::Batch stBatch;
@@ -266,7 +266,7 @@ OI::Coro::TaskResult<ServiceStatus> AuthService::Accounts(uint64_t iActorId, OI:
 	{
 		co_await RequireAdmin(iActorId);
 		std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iActorId)};
-		auto stRows = co_await ArchiveMgr::Instance().Query("SELECT m.id,m.name,a.status FROM accounts a JOIN members m ON m.id=a.member_id WHERE EXISTS(SELECT 1 FROM accounts x WHERE x.member_id=? AND x.status='approved' AND x.is_admin=1) ORDER BY m.id", std::move(vParameters));
+		auto stRows = co_await ArchiveMgr::Instance().Query("SELECT m.id,m.name,a.status,a.is_admin FROM accounts a JOIN members m ON m.id=a.member_id WHERE EXISTS(SELECT 1 FROM accounts x WHERE x.member_id=? AND x.status='approved' AND x.is_admin=1) ORDER BY m.id", std::move(vParameters));
 		stResult.vAccounts.clear();
 		stResult.vAccounts.reserve(stRows.vRows.size());
 		for (const auto& stRow : stRows.vRows)
@@ -274,7 +274,7 @@ OI::Coro::TaskResult<ServiceStatus> AuthService::Accounts(uint64_t iActorId, OI:
 			OI::RpcData::MemberRow stMember;
 			OI::RpcData::AccountRow stAccount;
 			RequestError::Check(stMember.FromDbMap(stRow.mCells) && stAccount.FromDbMap(stRow.mCells), 503, "账号清单数据错误");
-			stResult.vAccounts.emplace_back(stMember.iId, stMember.sName, stAccount.sStatus);
+			stResult.vAccounts.emplace_back(stMember.iId, stMember.sName, stAccount.sStatus, stAccount.bIsAdmin);
 		}
 		co_return ServiceStatus{};
 	}
@@ -288,10 +288,10 @@ OI::Coro::TaskResult<ServiceStatus> AuthService::Review(uint64_t iActorId, const
 {
 	try
 	{
-		RequestError::Check(stReview.iId > 0 && (stReview.sStatus == "approved" || stReview.sStatus == "rejected"), 400, "审核参数错误");
+		RequestError::Check(stReview.iId > 0 && (stReview.sStatus == "approved" || stReview.sStatus == "service_only" || stReview.sStatus == "rejected"), 400, "审核参数错误");
 		co_await RequireAdmin(iActorId);
 		OI::Db::Batch stBatch;
-		stBatch.AddExpectAffected(1, "UPDATE accounts SET status=?,session_version=session_version+1 WHERE member_id=? AND is_admin=0 AND status<>? AND EXISTS(SELECT 1 FROM (SELECT member_id FROM accounts WHERE member_id=? AND status='approved' AND is_admin=1) x)", {OI::Db::Parameter(stReview.sStatus), OI::Db::Parameter(stReview.iId), OI::Db::Parameter(stReview.sStatus), OI::Db::Parameter(iActorId)});
+		stBatch.AddExpectAffected(1, "UPDATE accounts SET session_version=session_version+CASE WHEN ?='rejected' THEN 1 ELSE 0 END,status=? WHERE member_id=? AND is_admin=0 AND status<>? AND EXISTS(SELECT 1 FROM (SELECT member_id FROM accounts WHERE member_id=? AND status='approved' AND is_admin=1) x)", {OI::Db::Parameter(stReview.sStatus), OI::Db::Parameter(stReview.sStatus), OI::Db::Parameter(stReview.iId), OI::Db::Parameter(stReview.sStatus), OI::Db::Parameter(iActorId)});
 		co_await ArchiveMgr::Instance().Transaction(std::move(stBatch), 403, "审核失败或无权操作");
 		stResult.sStatus = stReview.sStatus;
 		co_return ServiceStatus{};

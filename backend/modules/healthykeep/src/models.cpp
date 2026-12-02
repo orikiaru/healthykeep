@@ -159,7 +159,7 @@ std::string ModelService::RouteUrl(const std::string& sProvider, bool bPersonal)
 	}
 	if (!bPersonal)
 	{
-		return {};
+		return sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_PLATFORM_GPT_URL", "https://api.openai.com/v1/chat/completions") : ServiceSettings::Environment("HEALTHYKEEP_PLATFORM_DEEPSEEK_URL", "https://api.deepseek.com/v1/chat/completions");
 	}
 	return sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_GPT_URL", "https://api.openai.com/v1/chat/completions") : ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_URL", "https://api.deepseek.com/v1/chat/completions");
 }
@@ -169,44 +169,34 @@ static bool PlatformDeepSeekFiles()
 	return ServiceSettings::Environment("HEALTHYKEEP_DEEPSEEK_FILE_RELAY") == "1";
 }
 
-static std::string PlatformFilesUrl()
+std::string ModelService::DeepSeekFilesUrl(bool bPersonal)
 {
-	return "http://127.0.0.1:" + ServiceSettings::Environment("HEALTHYKEEP_RELAY_PORT", "4000") + "/deepseek/files";
+	const char* pSetting = bPersonal ? "HEALTHYKEEP_PERSONAL_DEEPSEEK_FILES_URL" : "HEALTHYKEEP_PLATFORM_DEEPSEEK_FILES_URL";
+	return ServiceSettings::Environment(pSetting, "https://api.deepseek.com/files");
 }
 
-std::vector<std::string> ModelService::DocumentProviders(bool bPersonalDeepSeek, bool bPersonalGpt)
+bool ModelService::SupportsDocuments(const std::string& sProvider, bool bPersonal)
 {
-	std::vector<std::string> vResult;
-	auto vProviders = Providers();
-	if (bPersonalGpt && std::find(vProviders.begin(), vProviders.end(), "GPT") == vProviders.end())
+	for (const auto& stRoute : CompatibleRoutes())
 	{
-		vProviders.push_back("GPT");
-	}
-	for (const auto& sProvider : vProviders)
-	{
-		const char* pSetting = sProvider == "GPT" ? "HEALTHYKEEP_GPT_DOCUMENTS" : "HEALTHYKEEP_DEEPSEEK_DOCUMENTS";
-		bool bEnabled = ServiceSettings::Environment(pSetting) == "1" || (sProvider == "DeepSeek" && PlatformDeepSeekFiles());
-		if (sProvider == "GPT" && bPersonalGpt)
+		if (stRoute.sId == sProvider)
 		{
-			bEnabled = true;
-		}
-		for (const auto& stRoute : CompatibleRoutes())
-		{
-			if (stRoute.sId == sProvider)
-			{
-				bEnabled = stRoute.bDocuments;
-			}
-		}
-		if (sProvider == "DeepSeek" && bPersonalDeepSeek)
-		{
-			bEnabled = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_MODEL", "deepseek-flash") == "deepseek-flash";
-		}
-		if (bEnabled)
-		{
-			vResult.push_back(sProvider);
+			return stRoute.bDocuments;
 		}
 	}
-	return vResult;
+	if (sProvider == "GPT")
+	{
+		return bPersonal || ServiceSettings::Environment("HEALTHYKEEP_GPT_DOCUMENTS") == "1";
+	}
+	if (sProvider == "DeepSeek")
+	{
+		if (bPersonal)
+		{
+			return PersonalModel(sProvider) == "deepseek-flash";
+		}
+		return PlatformDeepSeekFiles() || ServiceSettings::Environment("HEALTHYKEEP_DEEPSEEK_DOCUMENTS") == "1";
+	}
+	return false;
 }
 
 Json::Value ModelService::DecodeModelObject(std::string sText)
@@ -373,12 +363,11 @@ OI::RpcData::ImportResult ModelService::Reconcile(const std::vector<DraftPass>& 
 	return stResult;
 }
 
-OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType, const std::vector<std::string>& vConflicts, std::shared_ptr<RecognitionProgress> pProgress, std::string* pPlatformFileId)
+OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType, const std::vector<std::string>& vConflicts, std::shared_ptr<RecognitionProgress> pProgress, std::string* pFileId)
 {
 	auto& stManager = ArchiveMgr::Instance();
 	OI::RpcData::ChatCompletionRequest stBody;
-	const bool bNativeDocument = !sMimeType.empty() && stRoute.sProvider == "DeepSeek" && stRoute.sApiKey.empty() && PlatformDeepSeekFiles();
-	stBody.sModel = bNativeDocument ? "deepseek-flash" : stRoute.sModel;
+	stBody.sModel = stRoute.sModel;
 	stBody.bStream = pProgress != nullptr;
 	OI::RpcData::ChatMessage stSystem;
 	stSystem.sRole = "system";
@@ -404,10 +393,9 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 	stBody.vMessages.push_back(std::move(stUser));
 	OI::Http::Request stRequest;
 	stRequest.sMethod = "POST";
-	stRequest.sPath = bNativeDocument ? "/deepseek/chat/completions" : "/v1/chat/completions";
 	Json::Value stPayload;
 	stBody.ToJson(stPayload);
-	if (bImporting && stRoute.sProvider == "DeepSeek" && (!stRoute.sApiKey.empty() || bNativeDocument))
+	if (bImporting && stRoute.sProvider == "DeepSeek")
 	{
 		stPayload["thinking"]["type"] = "disabled";
 	}
@@ -419,10 +407,10 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 	{
 		Json::Value stContent(Json::arrayValue);
 		Json::Value stPart;
-		if (sMimeType == "application/pdf" && stRoute.sProvider == "DeepSeek" && (!stRoute.sApiKey.empty() || pPlatformFileId))
+		if (pFileId)
 		{
 			stPart["type"] = "file";
-			stPart["file_id"] = pPlatformFileId ? *pPlatformFileId : sSource;
+			stPart["file_id"] = *pFileId;
 		}
 		else if (sMimeType == "application/pdf")
 		{
@@ -451,127 +439,95 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 		stRequest.sContentType = "application/json";
 		stRequest.sBody = Json::writeString(stWriter, stPayload);
 	}
-	std::shared_ptr<ModelStreamSink> pSink;
 	if (pProgress)
 	{
 		RequestError::Check(!pProgress->WorkCancelled(), 499, "识别已取消");
+	}
+	if (!stRoute.bPersonal)
+	{
+		co_await stManager.ReserveModel(iMemberId, sDay, bImporting, stRoute.sProvider);
+	}
+	std::exception_ptr pFailure;
+	try
+	{
+		if (pFileId && pFileId->empty())
+		{
+			if (pProgress)
+			{
+				pProgress->Parsing();
+			}
+			*pFileId = co_await UploadDeepSeekPdf(DeepSeekFilesUrl(stRoute.bPersonal), stRoute.sApiKey, sSource);
+			RequestError::Check(!pProgress || !pProgress->WorkCancelled(), 499, "识别已取消");
+			auto& stContent = stPayload["messages"][1]["content"];
+			stContent[stContent.size() - 1]["file_id"] = *pFileId;
+			RequestError::Check(stRequest.SetJson(stPayload) == OI_OK, 500, "文件请求编码失败");
+			if (pProgress)
+			{
+				pProgress->Round(1);
+			}
+		}
+		co_return co_await SendModel(stRoute, stRequest, pProgress);
+	}
+	catch (...)
+	{
+		pFailure = std::current_exception();
+	}
+	if (!stRoute.bPersonal)
+	{
+		co_await stManager.RefundModel(iMemberId, sDay, bImporting, stRoute.sProvider);
+	}
+	std::rethrow_exception(pFailure);
+}
+
+OI::Coro::TaskResult<std::string> ModelService::SendModel(const ModelRoute& stRoute, OI::Http::Request& stRequest, std::shared_ptr<RecognitionProgress> pProgress)
+{
+	const auto sUrl = RouteUrl(stRoute.sProvider, stRoute.bPersonal);
+	RequestError::Check(sUrl.starts_with("https://") && !stRoute.sApiKey.empty(), 503, "模型线路需要 HTTPS 和有效密钥");
+	stRequest.vHeaders.emplace_back("Authorization", "Bearer " + stRoute.sApiKey);
+	std::shared_ptr<ModelStreamSink> pSink;
+	if (pProgress)
+	{
 		pSink = std::make_shared<ModelStreamSink>(pProgress);
 		stRequest.pBodySink = pSink;
+		pProgress->Attach(pSink);
 	}
-	const int iTimeout = pProgress ? 300000 : 75000;
-	const bool bPlatform = stRoute.sApiKey.empty();
-	OI::Http::Response stResponse;
-	if (bPlatform)
+	OI::Http::ClientOptions stOptions;
+	stOptions.iTimeoutMilliseconds = pProgress ? 300000 : 75000;
+	stOptions.sCaFile = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_CA");
+	auto stResponse = co_await OI::Http::Client::SendUrl(sUrl, stRequest, stOptions);
+	RequestError::Check(!pProgress || !pProgress->Idle(), 504, "连续 100 秒未收到模型输出");
+	RequestError::Check(stResponse.iCode != OI_ERR_TIMEOUT, 504, pProgress ? "本轮模型识别超过 5 分钟" : "模型响应超时");
+	RequestError::Check(stResponse.iCode == OI_OK, 502, "模型连接失败");
+	if (stResponse.iStatus != 200)
 	{
-		int iPort = std::stoi(ServiceSettings::Environment("HEALTHYKEEP_RELAY_PORT", "4000"));
-		OI::Http::Client stClient("127.0.0.1", iPort, iTimeout);
-		co_await stManager.ReserveModel(iMemberId, sDay, bImporting, stRoute.sProvider);
-		if (pPlatformFileId && pPlatformFileId->empty())
+		if (pSink)
 		{
-			std::exception_ptr pFailure;
-			try
-			{
-				if (pProgress)
-				{
-					pProgress->Parsing();
-				}
-				*pPlatformFileId = co_await UploadDeepSeekPdf(PlatformFilesUrl(), stRoute.sApiKey, sSource);
-				RequestError::Check(!pProgress || !pProgress->WorkCancelled(), 499, "识别已取消");
-				stPayload["messages"][1]["content"][0]["file_id"] = *pPlatformFileId;
-				RequestError::Check(stRequest.SetJson(stPayload) == OI_OK, 500, "文件请求编码失败");
-				if (pProgress)
-				{
-					pProgress->Round(1);
-				}
-			}
-			catch (...)
-			{
-				pFailure = std::current_exception();
-			}
-			if (pFailure)
-			{
-				co_await stManager.RefundModel(iMemberId, sDay, bImporting, stRoute.sProvider);
-				std::rethrow_exception(pFailure);
-			}
+			stResponse.sBody = std::move(pSink->sRaw);
 		}
-		if (pProgress)
-		{
-			pProgress->Attach(pSink);
-		}
-		const auto sPlatformUrl = RouteUrl(stRoute.sProvider, false);
-		if (sPlatformUrl.empty())
-		{
-			stResponse = co_await stClient.Send(stRequest);
-		}
-		else
-		{
-			OI::Http::ClientOptions stOptions;
-			stOptions.iTimeoutMilliseconds = iTimeout;
-			stOptions.sCaFile = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_CA");
-			stResponse = co_await OI::Http::Client::SendUrl(sPlatformUrl, stRequest, stOptions);
-		}
+		throw ModelResponseError(stResponse, stRoute.sApiKey);
+	}
+	std::string sAnswer;
+	if (pSink && pSink->Complete())
+	{
+		sAnswer = ReportText::Trim(std::move(pSink->sAnswer));
 	}
 	else
 	{
-		const auto sUrl = RouteUrl(stRoute.sProvider, true);
-		RequestError::Check(sUrl.starts_with("https://"), 503, "个人模型线路需要 HTTPS");
-		stRequest.vHeaders.emplace_back("Authorization", "Bearer " + stRoute.sApiKey);
-		OI::Http::ClientOptions stOptions;
-		stOptions.iTimeoutMilliseconds = iTimeout;
-		stOptions.sCaFile = ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_CA");
-		if (pProgress)
+		if (pSink)
 		{
-			pProgress->Attach(pSink);
+			stResponse.sBody = std::move(pSink->sRaw);
 		}
-		stResponse = co_await OI::Http::Client::SendUrl(sUrl, stRequest, stOptions);
-		RequestError::Check(!pProgress || !pProgress->Idle(), 504, "连续 100 秒未收到模型输出");
-		RequestError::Check(stResponse.iCode != OI_ERR_TIMEOUT, 504, pProgress ? "本轮模型识别超过 5 分钟" : "个人模型响应超时");
-		RequestError::Check(stResponse.iCode == OI_OK, 502, "个人模型连接失败");
-		if (stResponse.iStatus != 200)
+		OI::RpcData::ChatCompletionResponse stPacket;
+		if (stResponse.GetJson(stPacket) == OI_OK && !stPacket.vChoices.empty())
 		{
-			if (pSink)
-			{
-				stResponse.sBody = std::move(pSink->sRaw);
-			}
-			throw ModelResponseError(stResponse, stRoute.sApiKey);
+			sAnswer = ReportText::Trim(stPacket.vChoices[0].stMessage.sContent);
 		}
 	}
-	std::string sAnswer;
-	if (stResponse.iCode == 0 && stResponse.iStatus == 200)
-	{
-		if (pSink && pSink->Complete())
-		{
-			sAnswer = ReportText::Trim(std::move(pSink->sAnswer));
-		}
-		else
-		{
-			if (pSink)
-			{
-				stResponse.sBody = std::move(pSink->sRaw);
-			}
-			OI::RpcData::ChatCompletionResponse stPacket;
-			if (stResponse.GetJson(stPacket) == OI_OK && !stPacket.vChoices.empty())
-			{
-				sAnswer = ReportText::Trim(stPacket.vChoices[0].stMessage.sContent);
-			}
-		}
-		if (!bPlatform && !sAnswer.empty())
-		{
-			sAnswer = ProviderKey::Redact(std::move(sAnswer), stRoute.sApiKey);
-		}
-	}
-	if (sAnswer.empty())
-	{
-		RequestError::Check(bPlatform, 502, "个人模型响应格式错误");
-		co_await stManager.RefundModel(iMemberId, sDay, bImporting, stRoute.sProvider);
-		RequestError::Check(!pProgress || !pProgress->Idle(), 504, "连续 100 秒未收到模型输出");
-		RequestError::Check(stResponse.iCode != OI_ERR_TIMEOUT || !pProgress, 504, "本轮模型识别超过 5 分钟");
-		throw RequestError(503, "模型转发服务不可用，请检查本机线路");
-	}
-	co_return sAnswer;
+	RequestError::Check(!sAnswer.empty(), 502, "模型响应格式错误");
+	co_return ProviderKey::Redact(std::move(sAnswer), stRoute.sApiKey);
 }
 
-OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sSource, const std::string& sMimeType, std::shared_ptr<RecognitionProgress> pProgress, std::string* pPlatformFileId)
+OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sSource, const std::string& sMimeType, std::shared_ptr<RecognitionProgress> pProgress, std::string* pFileId)
 {
 	co_await IndicatorCatalog::Instance().Refresh();
 	const auto sPrompt = PromptText(m_stPrompts.vTranscription);
@@ -589,7 +545,7 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 		{
 			sInstruction += "\n" + PromptText(m_stPrompts.vConflictReview);
 		}
-		auto sAnswer = co_await RequestModel(iMemberId, sDay, true, stRoute, sInstruction, sSource, sMimeType, vConflicts, pProgress, pPlatformFileId);
+		auto sAnswer = co_await RequestModel(iMemberId, sDay, true, stRoute, sInstruction, sSource, sMimeType, vConflicts, pProgress, pFileId);
 		if (pProgress)
 		{
 			pProgress->Compare();
@@ -937,14 +893,7 @@ std::string ModelService::ModelName(const std::string& sProvider)
 			return stRoute.sPlatformModel;
 		}
 	}
-	for (const auto& stRoute : CompatibleRoutes())
-	{
-		if (stRoute.sId == sProvider)
-		{
-			return stRoute.sPlatformModel;
-		}
-	}
-	return sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_GPT_MODEL") : ServiceSettings::Environment("HEALTHYKEEP_DEEPSEEK_MODEL", "family-deepseek");
+	return sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_GPT_MODEL") : ServiceSettings::Environment("HEALTHYKEEP_DEEPSEEK_MODEL", "deepseek-flash");
 }
 
 OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDraft(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress)
@@ -975,27 +924,15 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMembe
 		RequestError::Check(stSelection.bConsent, 400, "请确认向所选模型发送文件");
 		ReportFile::Validate(sMimeType, sFile);
 		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
-		const bool bPersonalDeepSeek = stRoute.sProvider == "DeepSeek" && !stRoute.sApiKey.empty();
-		const auto vProviders = DocumentProviders(bPersonalDeepSeek, stRoute.sProvider == "GPT" && !stRoute.sApiKey.empty());
-		RequestError::Check(std::find(vProviders.begin(), vProviders.end(), stSelection.sProvider) != vProviders.end(), 400, "所选模型未启用原件识别");
-		if (stRoute.sProvider == "DeepSeek" && sMimeType == "application/pdf" && (bPersonalDeepSeek || PlatformDeepSeekFiles()))
+		RequestError::Check(SupportsDocuments(stRoute.sProvider, stRoute.bPersonal), 400, "所选模型未启用原件识别");
+		if (stRoute.sProvider == "DeepSeek" && sMimeType == "application/pdf" && (stRoute.bPersonal || PlatformDeepSeekFiles()))
 		{
-			const auto sFilesUrl = bPersonalDeepSeek ? ServiceSettings::Environment("HEALTHYKEEP_PERSONAL_DEEPSEEK_FILES_URL", "https://api.deepseek.com/files") : PlatformFilesUrl();
-			RequestError::Check(!bPersonalDeepSeek || sFilesUrl.starts_with("https://"), 503, "个人文件线路需要 HTTPS");
-			if (pProgress && bPersonalDeepSeek)
-			{
-				pProgress->Parsing();
-			}
 			std::string sId;
-			if (bPersonalDeepSeek)
-			{
-				sId = co_await UploadDeepSeekPdf(sFilesUrl, stRoute.sApiKey, sFile);
-			}
 			std::exception_ptr pFailure;
 			try
 			{
 				RequestError::Check(!pProgress || !pProgress->WorkCancelled(), 499, "识别已取消");
-				stResult = co_await Import(iMemberId, stRoute, bPersonalDeepSeek ? sId : sFile, sMimeType, pProgress, bPersonalDeepSeek ? nullptr : &sId);
+				stResult = co_await Import(iMemberId, stRoute, sFile, sMimeType, pProgress, &sId);
 			}
 			catch (...)
 			{
@@ -1003,7 +940,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMembe
 			}
 			if (!sId.empty())
 			{
-				co_await DeleteDeepSeekPdf(sFilesUrl + "/" + sId, stRoute.sApiKey);
+				co_await DeleteDeepSeekPdf(DeepSeekFilesUrl(stRoute.bPersonal) + "/" + sId, stRoute.sApiKey);
 			}
 			if (pFailure)
 			{

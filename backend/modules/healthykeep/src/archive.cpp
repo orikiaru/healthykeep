@@ -9,6 +9,7 @@
 #include "oi_rpcdata_pendingimportrow.h"
 #include "oi_rpcdata_accountrow.h"
 #include "oi_rpcdata_providerkeyrow.h"
+#include "oi_rpcdata_gatewaykeyrow.h"
 #include "oi_rpcdata_reportsourcerow.h"
 #include "oi_rpcdata_sourcefilerow.h"
 #include "oi_rpcdata_summaryrow.h"
@@ -155,7 +156,7 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetArchive(uint64_t iMemberId, O
 	{
 		stResult.iImportConcurrency = ModelService::MaxConcurrentImports;
 		std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId)};
-		auto stIdentity = co_await Query("SELECT m.id,m.name,a.is_admin FROM members m JOIN accounts a ON a.member_id=m.id WHERE m.id=? AND a.status='approved'", std::move(vParameters));
+		auto stIdentity = co_await Query("SELECT m.id,m.name,a.status,a.is_admin FROM members m JOIN accounts a ON a.member_id=m.id WHERE m.id=? AND a.status IN ('service_only','approved')", std::move(vParameters));
 		RequestError::Check(!stIdentity.vRows.empty(), 401, "账户不可用");
 		OI::RpcData::MemberRow stMember;
 		OI::RpcData::AccountRow stAccount;
@@ -163,19 +164,44 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetArchive(uint64_t iMemberId, O
 		co_await SourceStore::PurgeExpired();
 		auto vHistory = co_await History(iMemberId);
 		stResult.sMember = stMember.sName;
-		stResult.bIsAdmin = stAccount.bIsAdmin;
-		stResult.vProviders = ModelService::Providers();
-		OI::RpcData::ProviderKeyRow stKey;
-		stKey.iMember = iMemberId;
-		stKey.sProvider = "DeepSeek";
-		const bool bPersonalDeepSeek = co_await Select(stKey, &OI::RpcData::ProviderKeyRow::iKeyVersion);
-		stKey.sProvider = "GPT";
-		const bool bPersonalGpt = co_await Select(stKey, &OI::RpcData::ProviderKeyRow::iKeyVersion);
-		if (bPersonalGpt && std::find(stResult.vProviders.begin(), stResult.vProviders.end(), "GPT") == stResult.vProviders.end())
+		stResult.bPlatformApproved = stAccount.sStatus == "approved";
+		stResult.bIsAdmin = stAccount.bIsAdmin && stResult.bPlatformApproved;
+		stResult.vKeyProviders = ModelService::KeyProviders();
+		std::vector<OI::Db::Parameter> vKeyParameters{iMemberId};
+		const auto stKeys = co_await Query("SELECT provider FROM provider_keys WHERE member=?", std::move(vKeyParameters));
+		std::set<std::string> vPersonal;
+		for (const auto& stRow : stKeys.vRows)
 		{
-			stResult.vProviders.push_back("GPT");
+			OI::RpcData::ProviderKeyRow stKey;
+			RequestError::Check(stKey.FromDbMap(stRow.mCells), 503, "个人线路配置无效");
+			vPersonal.insert(std::move(stKey.sProvider));
 		}
-		stResult.vDocumentProviders = ModelService::DocumentProviders(bPersonalDeepSeek, bPersonalGpt);
+		std::set<std::string> vGateway;
+		if (stResult.bPlatformApproved)
+		{
+			const auto stGateways = co_await Query("SELECT provider FROM gateway_keys", {});
+			for (const auto& stRow : stGateways.vRows)
+			{
+				OI::RpcData::GatewayKeyRow stGateway;
+				RequestError::Check(stGateway.FromDbMap(stRow.mCells), 503, "公共线路配置无效");
+				vGateway.insert(std::move(stGateway.sProvider));
+			}
+		}
+		const auto vPlatform = ModelService::Providers();
+		stResult.vProviders.clear();
+		stResult.vDocumentProviders.clear();
+		for (const auto& sProvider : stResult.vKeyProviders)
+		{
+			const bool bPersonal = vPersonal.contains(sProvider);
+			if (bPersonal || (vGateway.contains(sProvider) && std::find(vPlatform.begin(), vPlatform.end(), sProvider) != vPlatform.end()))
+			{
+				stResult.vProviders.push_back(sProvider);
+				if (ModelService::SupportsDocuments(sProvider, bPersonal))
+				{
+					stResult.vDocumentProviders.push_back(sProvider);
+				}
+			}
+		}
 		stResult.vComparison.clear();
 		if (vHistory.size() >= 2)
 		{
@@ -247,9 +273,19 @@ OI::Coro::TaskResult<int32_t> ArchiveMgr::ReserveModel(uint64_t iMemberId, std::
 {
 	std::string sTable = bImporting ? "recognition_usage" : "`usage`";
 	OI::Db::Batch stBatch;
-	stBatch.Add("INSERT INTO model_route_usage (member,day,provider,importing,count) SELECT ?,?,?,?,COALESCE((SELECT count FROM " + sTable + " WHERE member=? AND day=?),0) ON DUPLICATE KEY UPDATE count=count", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay), OI::Db::Parameter(sProvider), OI::Db::Parameter(bImporting), OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay)});
-	stBatch.AddExpectAffected(1, "UPDATE model_route_usage SET count=count+1 WHERE member=? AND day=? AND provider=? AND importing=? AND count<?", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(sDay), OI::Db::Parameter(sProvider), OI::Db::Parameter(bImporting), OI::Db::Parameter(bImporting ? 12 : 5)});
-	co_return co_await Transaction(std::move(stBatch), 429);
+	// Each model round reserves its own quota while holding the account approval lock.
+	stBatch.Add("SELECT status FROM accounts WHERE member_id=? FOR SHARE", {iMemberId});
+	stBatch.Add("INSERT INTO model_route_usage (member,day,provider,importing,count) SELECT a.member_id,?,?,?,COALESCE((SELECT count FROM " + sTable +
+	                " WHERE member=a.member_id AND day=?),0) FROM accounts a WHERE a.member_id=? AND a.status='approved' ON DUPLICATE KEY UPDATE count=model_route_usage.count",
+	    {sDay, sProvider, bImporting, sDay, iMemberId});
+	stBatch.Add("UPDATE model_route_usage u JOIN accounts a ON a.member_id=u.member SET u.count=u.count+1 WHERE a.status='approved' AND u.member=? AND u.day=? AND u.provider=? AND u.importing=? AND u.count<?",
+	    {iMemberId, sDay, sProvider, bImporting, OI::Db::Parameter(bImporting ? 12 : 5)});
+	std::vector<OI::Db::Result> vResults;
+	co_await Transaction(std::move(stBatch), vResults);
+	const auto& vAccounts = vResults.front().vRows;
+	RequestError::Check(!vAccounts.empty() && vAccounts.front().at("status").as_string() == "approved", 403, "公共模型额度未开通，请配置该线路的个人密钥");
+	RequestError::Check(vResults.back().iAffected == 1, 429, "已达今日模型调用上限");
+	co_return OI_OK;
 }
 
 OI::Coro::TaskResult<int32_t> ArchiveMgr::RefundModel(uint64_t iMemberId, std::string sDay, bool bImporting, std::string sProvider)

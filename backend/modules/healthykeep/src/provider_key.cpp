@@ -1,6 +1,8 @@
 #include "provider_key.h"
 #include "archive_mgr.h"
 #include "model_service.h"
+#include "oi_rpcdata_accountrow.h"
+#include "oi_rpcdata_gatewaykeyrow.h"
 #include "oi_rpcdata_memberrow.h"
 #include "oi_rpcdata_providerkeyrow.h"
 #include <openssl/crypto.h>
@@ -17,6 +19,23 @@ namespace
 using Key = std::array<unsigned char, 32>;
 using Row = OI::RpcData::ProviderKeyRow;
 
+template <typename Buffer> class ClearOnExit
+{
+public:
+	explicit ClearOnExit(Buffer& stBuffer) : mBuffer(stBuffer)
+	{
+	}
+	~ClearOnExit()
+	{
+		OPENSSL_cleanse(mBuffer.data(), mBuffer.size());
+	}
+	ClearOnExit(const ClearOnExit&) = delete;
+	ClearOnExit& operator=(const ClearOnExit&) = delete;
+
+private:
+	Buffer& mBuffer;
+};
+
 uint32_t CurrentVersion()
 {
 	const auto sVersion = ServiceSettings::Environment("HEALTHYKEEP_KEY_VERSION", "1");
@@ -26,28 +45,30 @@ uint32_t CurrentVersion()
 	return iVersion;
 }
 
-OI::Coro::TaskResult<Key> MemberKey(uint64_t iMember, uint32_t iVersion, bool bUpload = false)
+Key DeriveKey(uint32_t iVersion, const std::string& sIdentity)
+{
+	const auto sSetting = "HEALTHYKEEP_KEY_MASTER_" + std::to_string(iVersion);
+	auto sMaster = ServiceSettings::Environment(sSetting.c_str());
+	ClearOnExit stClearMaster(sMaster);
+	RequestError::Check(sMaster.size() == 64 && sMaster.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos, 503, "模型密钥服务尚未配置");
+	std::transform(sMaster.begin(), sMaster.end(), sMaster.begin(), [](char cValue)
+	{
+		return static_cast<char>(std::tolower(static_cast<unsigned char>(cValue)));
+	});
+	Key vKey{};
+	unsigned int iLength = 0;
+	const bool bOk = HMAC(EVP_sha256(), sMaster.data(), sMaster.size(), reinterpret_cast<const unsigned char*>(sIdentity.data()), sIdentity.size(), vKey.data(), &iLength) && iLength == vKey.size();
+	RequestError::Check(bOk, 503, "模型密钥生成失败");
+	return vKey;
+}
+
+OI::Coro::TaskResult<Key> MemberKey(uint64_t iMember, uint32_t iVersion, std::string sDomain = "HealthyKeep/member/")
 {
 	OI::RpcData::MemberRow stMember;
 	stMember.iId = iMember;
 	RequestError::Check(co_await ArchiveMgr::Instance().Select(stMember, &OI::RpcData::MemberRow::sDigest), 403, "成员不存在");
 	RequestError::Check(stMember.sDigest.size() == 64, 503, "成员密钥绑定数据错误");
-	const auto sSetting = "HEALTHYKEEP_KEY_MASTER_" + std::to_string(iVersion);
-	auto sMaster = ServiceSettings::Environment(sSetting.c_str());
-	RequestError::Check(sMaster.size() == 64 && sMaster.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos, 503, "个人密钥服务尚未配置");
-	std::transform(sMaster.begin(), sMaster.end(), sMaster.begin(), [](char cValue)
-	{
-		return static_cast<char>(std::tolower(static_cast<unsigned char>(cValue)));
-	});
-	// digest is random at registration and is stable across password changes.
-	const std::string sDomain = bUpload ? "HealthyKeep/upload/" : "HealthyKeep/member/";
-	const auto sIdentity = sDomain + std::to_string(iMember) + "/" + stMember.sDigest;
-	Key vKey{};
-	unsigned int iLength = 0;
-	const bool bOk = HMAC(EVP_sha256(), sMaster.data(), sMaster.size(), reinterpret_cast<const unsigned char*>(sIdentity.data()), sIdentity.size(), vKey.data(), &iLength) && iLength == vKey.size();
-	OPENSSL_cleanse(sMaster.data(), sMaster.size());
-	RequestError::Check(bOk, 503, "成员密钥生成失败");
-	co_return vKey;
+	co_return DeriveKey(iVersion, sDomain + std::to_string(iMember) + "/" + stMember.sDigest);
 }
 
 std::string Hex(std::string_view sValue)
@@ -145,68 +166,112 @@ OI::Coro::TaskResult<ModelRoute> ProviderKey::Resolve(uint64_t iMember, const st
 		{
 			RequestError::Check(bTls, 403, "请使用 HTTPS 入口调用个人模型");
 			auto vKey = co_await MemberKey(iMember, stRow.iKeyVersion);
+			ClearOnExit stClearKey(vKey);
 			stRoute.sApiKey = Crypt(vKey, sProvider, stRow.sSealed, false);
-			OPENSSL_cleanse(vKey.data(), vKey.size());
+			RequestError::Check(!stRoute.sApiKey.empty(), 503, "个人密钥无效，请重新配置");
 		}
+	}
+	else if (!bMetadataOnly)
+	{
+		OI::RpcData::AccountRow stAccount;
+		stAccount.iMemberId = iMember;
+		const bool bFound = co_await stArchive.Select(stAccount, &OI::RpcData::AccountRow::sStatus);
+		RequestError::Check(bFound && stAccount.sStatus == "approved", 403, "公共模型额度未开通，请配置该线路的个人密钥");
+		RequestError::Check(!stRoute.sModel.empty(), 400, "模型未开放，请先配置个人密钥");
+		OI::RpcData::GatewayKeyRow stGateway;
+		stGateway.sProvider = sProvider;
+		RequestError::Check(co_await stArchive.Select(stGateway, &OI::RpcData::GatewayKeyRow::sSealed, &OI::RpcData::GatewayKeyRow::iKeyVersion), 503, "管理员尚未配置该线路的公共密钥");
+		auto vKey = DeriveKey(stGateway.iKeyVersion, "HealthyKeep/gateway/" + sProvider);
+		ClearOnExit stClearKey(vKey);
+		stRoute.sApiKey = Crypt(vKey, "gateway:" + sProvider, stGateway.sSealed, false);
 	}
 	RequestError::Check(!stRoute.sModel.empty(), 400, "模型未开放，请先配置个人密钥");
 	co_return stRoute;
 }
 
-OI::Coro::TaskResult<ServiceStatus> ProviderKey::Manage(uint64_t iMember, const std::string& sProvider, const std::string& sMethod, const OI::RpcData::ProviderKeyInput& stInput, OI::RpcData::ProviderKeyStatus& stResult)
+OI::Coro::TaskResult<ServiceStatus> ProviderKey::Manage(uint64_t iMember, bool bGateway, const std::string& sProvider, const std::string& sMethod, const OI::RpcData::ProviderKeyInput& stInput, OI::RpcData::ProviderKeyStatus& stResult)
 {
 	try
 	{
 		const auto vProviders = ModelService::KeyProviders();
 		RequestError::Check(std::find(vProviders.begin(), vProviders.end(), sProvider) != vProviders.end(), 400, "模型线路未开放");
-		Row stRow;
-		stRow.iMember = iMember;
-		stRow.sProvider = sProvider;
+		const std::string sContext = bGateway ? "gateway:" + sProvider : sProvider;
+		const std::string sUploadDomain = bGateway ? "HealthyKeep/gateway-upload/" : "HealthyKeep/upload/";
 		stResult.sProvider = sProvider;
-		std::vector<OI::Db::Parameter> vParams{OI::Db::Parameter(iMember), OI::Db::Parameter(sProvider)};
+		std::vector<OI::Db::Parameter> vParams;
+		if (!bGateway)
+		{
+			vParams.emplace_back(iMember);
+		}
+		vParams.emplace_back(sProvider);
 		if (sMethod == "POST")
 		{
 			stResult.iVersion = CurrentVersion();
-			auto vKey = co_await MemberKey(iMember, stResult.iVersion, true);
+			auto vKey = co_await MemberKey(iMember, stResult.iVersion, sUploadDomain);
+			ClearOnExit stClearKey(vKey);
 			stResult.sUploadKey = Hex(std::string_view(reinterpret_cast<const char*>(vKey.data()), vKey.size()));
-			OPENSSL_cleanse(vKey.data(), vKey.size());
 		}
 		else if (sMethod == "GET")
 		{
-			stResult.bConfigured = co_await ArchiveMgr::Instance().Select(stRow, &Row::iMember, &Row::sProvider);
+			if (bGateway)
+			{
+				OI::RpcData::GatewayKeyRow stGateway;
+				stGateway.sProvider = sProvider;
+				stResult.bConfigured = co_await ArchiveMgr::Instance().Select(stGateway, &OI::RpcData::GatewayKeyRow::iKeyVersion);
+			}
+			else
+			{
+				Row stRow;
+				stRow.iMember = iMember;
+				stRow.sProvider = sProvider;
+				stResult.bConfigured = co_await ArchiveMgr::Instance().Select(stRow, &Row::iKeyVersion);
+			}
 		}
 		else if (sMethod == "DELETE")
 		{
-			co_await ArchiveMgr::Instance().Query("DELETE FROM provider_keys WHERE member=? AND provider=?", std::move(vParams));
+			const auto* pSql = bGateway ? "DELETE FROM gateway_keys WHERE provider=?" : "DELETE FROM provider_keys WHERE member=? AND provider=?";
+			co_await ArchiveMgr::Instance().Query(pSql, std::move(vParams));
 			stResult.bConfigured = false;
 		}
 		else
 		{
 			const auto iVersion = CurrentVersion();
 			RequestError::Check(stInput.iVersion == iVersion, 409, "密钥版本已更新，请重试");
-			auto vUpload = co_await MemberKey(iMember, iVersion, true);
 			std::string sKey;
+			ClearOnExit stClearPlaintext(sKey);
+			auto vUpload = co_await MemberKey(iMember, iVersion, sUploadDomain);
+			ClearOnExit stClearUpload(vUpload);
 			try
 			{
-				sKey = Crypt(vUpload, sProvider, Unhex(stInput.sEnvelope), false);
+				sKey = Crypt(vUpload, sContext, Unhex(stInput.sEnvelope), false);
 			}
 			catch (const RequestError&)
 			{
-				throw RequestError(400, "个人密钥密文校验失败");
+				throw RequestError(400, "模型密钥密文校验失败");
 			}
-			OPENSSL_cleanse(vUpload.data(), vUpload.size());
 			RequestError::Check(!sKey.empty() && sKey.size() <= 2048 && std::all_of(sKey.begin(), sKey.end(), [](unsigned char iByte)
 			{
 				return iByte > 32 && iByte < 127;
 			}),
 			    400, "无效的 API key");
-			auto vKey = co_await MemberKey(iMember, iVersion);
-			const auto sSealed = Crypt(vKey, sProvider, sKey, true);
-			OPENSSL_cleanse(vKey.data(), vKey.size());
+			Key vKey{};
+			ClearOnExit stClearStorage(vKey);
+			if (bGateway)
+			{
+				vKey = DeriveKey(iVersion, "HealthyKeep/gateway/" + sProvider);
+			}
+			else
+			{
+				vKey = co_await MemberKey(iMember, iVersion);
+			}
+			const auto sSealed = Crypt(vKey, sContext, sKey, true);
 			OPENSSL_cleanse(sKey.data(), sKey.size());
 			vParams.emplace_back(OI::Db::Parameter::Binary(sSealed));
 			vParams.emplace_back(iVersion);
-			co_await ArchiveMgr::Instance().Query("INSERT INTO provider_keys(member,provider,sealed,key_version) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE sealed=VALUES(sealed),key_version=VALUES(key_version)", std::move(vParams));
+			const auto* pSql = bGateway
+			    ? "INSERT INTO gateway_keys(provider,sealed,key_version) VALUES(?,?,?) ON DUPLICATE KEY UPDATE sealed=VALUES(sealed),key_version=VALUES(key_version)"
+			    : "INSERT INTO provider_keys(member,provider,sealed,key_version) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE sealed=VALUES(sealed),key_version=VALUES(key_version)";
+			co_await ArchiveMgr::Instance().Query(pSql, std::move(vParams));
 			stResult.bConfigured = true;
 		}
 		co_return ServiceStatus{};
@@ -221,6 +286,10 @@ namespace
 {
 bool RedactText(std::string& sText, const std::string& sKey)
 {
+	if (sKey.empty())
+	{
+		return false;
+	}
 	auto iMatch = sText.find(sKey);
 	if (iMatch == std::string::npos)
 	{
@@ -296,6 +365,8 @@ std::string ProviderKey::Redact(std::string sText, const std::string& sKey)
 ModelResponseError::ModelResponseError(const OI::Http::Response& stResponse, const std::string& sKey)
     : RequestError(stResponse.iStatus, "模型提供商返回错误"),
       sBody(ProviderKey::Redact(stResponse.sBody, sKey)),
-      sContentType(stResponse.sContentType.empty() ? "application/octet-stream" : stResponse.sContentType)
+      sContentType(stResponse.sContentType.empty() || (!sKey.empty() && stResponse.sContentType.find(sKey) != std::string::npos)
+              ? "application/octet-stream"
+              : stResponse.sContentType)
 {
 }

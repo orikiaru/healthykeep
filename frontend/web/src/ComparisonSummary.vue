@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import RecognitionProgress from "./RecognitionProgress.vue";
 import { createAnalysisHistory } from "../../client/src/services/analysis-history.js";
 
 const props = defineProps({ reports: Array, providers: Array, providerLabel: Function, api: Function });
@@ -44,7 +45,8 @@ function analyze() {
       </template>
       <button v-else-if="state.error" type="button" class="quiet" @click="actions.check()">重试查询历史摘要</button>
     </div>
-    <p v-if="state.pending" role="status">{{ state.pending === "check" ? "正在查询历史摘要…" : state.pending === "view" ? "正在读取历史摘要…" : "正在生成摘要…" }}</p>
+    <RecognitionProgress v-if="state.pending === 'generate'" summary />
+    <p v-else-if="state.pending === 'check' || state.pending === 'view'" role="status">{{ state.pending === "check" ? "正在查询历史摘要…" : "正在读取历史摘要…" }}</p>
     <p v-if="state.error" role="alert">{{ state.error }}</p>
     <p v-if="state.summary" class="body">{{ state.summary }}</p>
   </section>

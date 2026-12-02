@@ -18,9 +18,23 @@
 #include <charconv>
 #include <set>
 #include <type_traits>
+#ifdef __linux__
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#endif
 
 int32_t HealthServer::Init()
 {
+#ifdef __linux__
+	if (prctl(PR_SET_DUMPABLE, 0L) != 0)
+	{
+		return OI_ERR_FAIL;
+	}
+	if (ServiceSettings::Environment("HEALTHYKEEP_LOCK_MEMORY") == "1" && mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) != 0)
+	{
+		return OI_ERR_FAIL;
+	}
+#endif
 	IndicatorCatalog::Instance().Init();
 	ModelService::InitPrompts();
 	ArchiveMgr::Instance().Init();
@@ -48,6 +62,10 @@ int32_t HealthServer::Init()
 	Register("POST", "/api/account/model-key", ManageProviderKey);
 	Register("PUT", "/api/account/model-key", ManageProviderKey);
 	Register("DELETE", "/api/account/model-key", ManageProviderKey);
+	Register("GET", "/api/admin/model-key", ManageProviderKey);
+	Register("POST", "/api/admin/model-key", ManageProviderKey);
+	Register("PUT", "/api/admin/model-key", ManageProviderKey);
+	Register("DELETE", "/api/admin/model-key", ManageProviderKey);
 	Register("POST", "/api/auth/register", RegisterAccount);
 	Register("POST", "/api/auth/token", Login);
 	Register("DELETE", "/api/auth/token", Logout);
@@ -789,8 +807,13 @@ OI::Coro::Task HealthServer::ManageProviderKey(const OI::Http::Request& stReques
 {
 	try
 	{
-		RequestError::Check(ProviderKey::TrustedTls(stRequest), 403, "请通过 HTTPS 管理个人模型密钥");
+		RequestError::Check(ProviderKey::TrustedTls(stRequest), 403, "请通过 HTTPS 管理模型密钥");
 		const auto iMember = co_await Authenticate(stRequest, stResponse);
+		const bool bGateway = stRequest.sPath == "/api/admin/model-key";
+		if (bGateway)
+		{
+			co_await AuthService::RequireAdmin(iMember);
+		}
 		const auto* pProvider = stRequest.mQuery.Get("provider");
 		RequestError::Check(pProvider && !pProvider->empty(), 400, "缺少模型线路");
 		OI::RpcData::ProviderKeyInput stInput;
@@ -801,7 +824,7 @@ OI::Coro::Task HealthServer::ManageProviderKey(const OI::Http::Request& stReques
 			    stFields.size() == 2 && stFields.isMember("envelope") && stFields.isMember("version") && stInput.FromJson(stFields), 400, "只接受加密后的密钥和版本");
 		}
 		OI::RpcData::ProviderKeyStatus stResult;
-		const auto stStatus = co_await ProviderKey::Manage(iMember, *pProvider, stRequest.sMethod, stInput, stResult);
+		const auto stStatus = co_await ProviderKey::Manage(iMember, bGateway, *pProvider, stRequest.sMethod, stInput, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)

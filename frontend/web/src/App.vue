@@ -41,6 +41,8 @@ const access = ref(""),
   report = ref(null),
   providers = ref([]),
   documentProviders = ref([]),
+  keyProviders = ref([]),
+  platformApproved = ref(true),
   status = ref(""),
   view = ref("checking"),
   busy = ref(false),
@@ -62,6 +64,8 @@ const importConcurrency = ref(1);
 function setImportRoutes(archive) {
   providers.value = archive.providers || [];
   documentProviders.value = archive.documentProviders || [];
+  keyProviders.value = Array.isArray(archive.keyProviders) ? archive.keyProviders : [...new Set([...providers.value, "DeepSeek", "GPT"])];
+  platformApproved.value = archive.platformApproved !== false;
   importConcurrency.value = Number.isSafeInteger(archive.importConcurrency) && archive.importConcurrency > 0 ? archive.importConcurrency : 1;
 }
 const memoryOptions = { account: "只记账号", both: "记住账号和密码", none: "不保存" };
@@ -107,8 +111,8 @@ const importProviders = computed(() => fileKind.value === "imaging" ? documentPr
 const inputMode = ref("file");
 const acceptsFiles = computed(() => documentProviders.value.includes(provider.value));
 const sendFile = computed(() => acceptsFiles.value && (fileKind.value === "imaging" || inputMode.value === "file"));
-async function refreshKeyRoute(name, configured) {
-  setKeySource(name, configured);
+async function refreshKeyRoute(name, configured, isGateway = false) {
+  if (!isGateway) setKeySource(name, configured);
   const token = access.value;
   try {
     const archive = await api("/api/archive");
@@ -370,6 +374,8 @@ function clearSession() {
   report.value = null;
   providers.value = [];
   documentProviders.value = [];
+  keyProviders.value = [];
+  platformApproved.value = true;
   provider.value = "";
   editing.value = null;
   metrics.value = [];
@@ -419,7 +425,7 @@ async function login() {
       });
       password.value = "";
       authMode.value = "login";
-      status.value = "注册成功，请等待管理员审核后登录。";
+      status.value = "注册申请已提交，请等待管理员审批后登录。";
       return;
     }
     const session = await api("/api/auth/token", {
@@ -1089,7 +1095,7 @@ function printReport() {
             authMode === 'login' ? 'current-password' : 'new-password'
           "
       /></label>
-      <p v-if="authMode === 'register'">注册后须等待管理员审核通过。</p>
+      <p v-if="authMode === 'register'">注册后请等待管理员审批；获批后可使用档案和个人密钥，公共额度由管理员决定。</p>
       <details v-if="authMode === 'login'" class="login-memory">
         <summary>本机登录偏好<span>{{ memoryOptions[rememberMode] }}</span></summary>
         <div role="radiogroup" aria-label="本机登录偏好">
@@ -1115,7 +1121,7 @@ function printReport() {
     </form>
     <section v-if="view === 'keys'">
       <button type="button" class="quiet back" @click="leaveAccountPage">← {{ accountReturnLabel }}</button>
-      <ModelKeys :providers="providers" :api="api" @change="refreshKeyRoute" />
+      <ModelKeys :providers="keyProviders" :admin="isAdmin" :platform-approved="platformApproved" :api="api" @change="refreshKeyRoute" />
     </section>
     <form v-if="view === 'password'" @submit.prevent="changePassword">
       <button
@@ -1156,30 +1162,35 @@ function printReport() {
         ← {{ accountReturnLabel }}
       </button>
       <h1>账号审核</h1>
+      <p>批准可使用公共额度；仅开通服务可登录、管理档案和个人密钥，不使用公共额度；停用后不能登录。</p>
       <p v-if="!accounts.length && !status">{{ busy ? "正在读取账号…" : "暂无账号。" }}</p>
       <div v-for="account in accounts" :key="account.id" class="admin-row">
         <span
           >{{ account.username }} ·
           {{
             account.status === "pending"
-              ? "待审核"
+              ? "待审批"
               : account.status === "approved"
-                ? "已通过"
-                : account.status === "rejected"
-                  ? "已拒绝"
+                ? "已批准"
+                : account.status === "service_only"
+                  ? "仅服务"
+                  : account.status === "rejected"
+                  ? "已停用"
                   : account.status
           }}</span
         >
-        <div v-if="account.status === 'pending'">
-          <button :disabled="busy" @click="review(account.id, 'approved')">
-            通过
+        <div v-if="!account.admin">
+          <button v-if="account.status !== 'approved'" :disabled="busy" @click="review(account.id, 'approved')">
+            批准
           </button>
+          <button v-if="account.status !== 'service_only'" class="quiet" :disabled="busy" @click="review(account.id, 'service_only')">仅开通服务</button>
           <button
+            v-if="account.status !== 'rejected'"
             class="quiet"
             :disabled="busy"
             @click="review(account.id, 'rejected')"
           >
-            拒绝
+            停用
           </button>
         </div>
       </div>
@@ -1206,6 +1217,7 @@ function printReport() {
         </div>
       </details>
     </nav>
+    <div v-if="view === 'workspace' && !platformApproved" class="subpanel">公共模型额度未开通，仍可管理档案并使用个人模型密钥。 <button type="button" class="quiet" @click="openAccountPage('keys')">配置个人模型密钥</button></div>
     <IndicatorStandards v-if="view === 'standards' || accountFromStandards" v-show="view === 'standards'" :admin="isAdmin" :reports="reports"
       :providers="providers" :provider-label="providerLabel" :sex="selectedSex" :rule-source="ruleSource" :api="api" :save-standard="saveStandard" />
     <div v-if="view === 'workspace'" id="workspace">

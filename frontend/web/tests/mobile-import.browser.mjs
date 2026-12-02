@@ -33,13 +33,34 @@ function pageTextOperators(doc, index) {
 }
 
 test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，识别遵循并发上限', async () => {
-  const server = await preview({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } })
+  const server = await preview({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'error',
+    preview: { host: '127.0.0.1', port: 0 }, plugins:[{
+      name:'fixture-recognition-stream',
+      configurePreviewServer(server) { server.middlewares.use('/api/import/draft', handleRecognition) },
+    }] })
   const browser = await createRequire(import.meta.url)('playwright').chromium.launch({ channel: process.env.HK_BROWSER_CHANNEL || undefined })
   const page = await browser.newPage()
   const files = new Map(), sources = new Map(), inputs = new Map(), drafts = new Map(), saves = []
   let active = 0, peak = 0
-  let release, gateTimer
+  let release
   const overlap = new Promise(resolve => { release = resolve })
+  async function handleRecognition(req, res) {
+    const url = new URL(req.url, 'http://localhost')
+    const id = Number(url.searchParams.get('id')), source = sources.get(id)
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    inputs.set(id, {bytes:Buffer.concat(chunks), type:req.headers['content-type'], consent:url.searchParams.get('consent')})
+    active++; peak = Math.max(peak, active)
+    res.writeHead(200, {'Content-Type':'text/event-stream'})
+    const progress = {round:source.name === 'scan.png' ? 2 : 1,phase:'output',chunks:3}
+    res.write('event: progress\ndata: ' + JSON.stringify(progress) + '\n\n')
+    await overlap
+    active--
+    const sourcePage = source.type === 'application/pdf' ? 2 : 1
+    const result = {day:'2024-04-02', sex:'unknown', attempts:2, metrics:[{name:'虚构指标', value:'11', unit:'U', sourcePage}]}
+    drafts.set(id,result)
+    res.end('event: result\ndata: ' + JSON.stringify(result) + '\n\n')
+  }
   try {
     const large = await sampleReport(page, true), small = await sampleReport(page, false)
     assert.ok(large.length > 200 * 1024)
@@ -75,19 +96,7 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
         sources.set(id, { name: url.searchParams.get('name'), type: req.headers()['content-type'], bytes: req.postDataBuffer() })
         return json({ sourceId: id, hasThumbnail: true })
       }
-      if (path === '/api/import/draft') {
-        const id = Number(url.searchParams.get('id'))
-        active++; peak = Math.max(peak, active)
-        inputs.set(id, { bytes: req.postDataBuffer(), type:req.headers()['content-type'], consent: url.searchParams.get('consent') })
-        if (active === 2) release()
-        if (!gateTimer) gateTimer = setTimeout(release, 10000)
-        await overlap
-        active--
-        const sourcePage = sources.get(id)?.type === 'application/pdf' ? 2 : 1
-        const result = {day:'2024-04-02', sex:'unknown', attempts:2, metrics:[{name:'虚构指标', value:'11', unit:'U', sourcePage}]}
-        drafts.set(id, result)
-        return json(result)
-      }
+      if (path === '/api/import/draft') return route.continue()
       if (path === '/api/reports' && req.method() === 'POST') {
         const body = req.postDataJSON(); saves.push(body)
         for (const id of body.confirmDraftIds || []) drafts.delete(id)
@@ -100,6 +109,7 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
     await click('进入体检档案')
     await page.locator('input').first().fill('虚构成员'); await page.locator('input[type=password]').fill('fixture-password')
     await click('登录'); await click('照片 / PDF 识别录入')
+    assert.equal(await page.getByText('选择照片', {exact:true}).count(),0)
     const choose = async (label, names) => {
       const choosing = page.waitForEvent('filechooser')
       await click(label)
@@ -112,16 +122,25 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
     await choose('选择照片或 PDF',['large.pdf','scan.png','small.pdf'])
     await page.getByText('large.pdf', { exact: true }).waitFor()
     await page.getByText(/同意将所选原件/).click()
-    await choose('选择照片',['CT.png','remove-me.png'])
+    await choose('选择照片或 PDF',['CT.png','remove-me.png'])
     await page.locator('.file-card').filter({hasText:'remove-me.png'}).getByText('移除').click()
     assert.equal(await page.locator('.file-card').count(),4)
     assert.ok(await page.getByText('开始批量识别',{exact:true}).evaluate(button => button.closest('uni-button').hasAttribute('disabled')))
-    await choose('选择照片', Array.from({length:7}, (_,index) => 'extra-' + index + '.png'))
+    await choose('选择照片或 PDF', Array.from({length:7}, (_,index) => 'extra-' + index + '.png'))
     await page.getByText(/本批还可添加 6 份文件/).waitFor()
     assert.equal(await page.locator('.file-card').count(),4)
     assert.equal(sources.size, 0); assert.equal(inputs.size, 0)
     await page.getByText(/同意将所选原件/).click(); await click('开始批量识别')
+    for (const [name,round] of [['large.pdf',1],['scan.png',2]]) {
+      const meter = page.locator('.file-card').filter({hasText:name}).locator('.ai-progress')
+      await meter.getByText('第 ' + round + ' 轮识别 · 模型正在输出').waitFor({timeout:12000})
+      assert.ok(await meter.locator('.track').isVisible())
+      await meter.getByText(/已等待 [1-9]\d* 秒/).waitFor({timeout:4000})
+    }
+    assert.equal(await page.locator('.file-card .ai-progress').count(),2)
+    release()
     await page.waitForFunction(() => Array.from(document.querySelectorAll('.file-card')).filter(row => row.textContent.includes('识别完成')).length === 4)
+    assert.equal(await page.locator('.ai-progress').count(),0)
     assert.equal(inputs.size, 4); assert.equal(peak, 2)
     assert.equal(saves.length, 0)
     for (const [id, source] of sources) {
@@ -164,5 +183,5 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
     await click('删除这份待确认表单'); await click('删除')
     await page.getByText('已删除待确认表单。',{exact:true}).waitFor()
     assert.deepEqual(Array.from(drafts.keys(), id => sources.get(id).name),['small.pdf'])
-  } finally { clearTimeout(gateTimer); await browser.close(); await server.close() }
+  } finally { release(); await browser.close(); await server.close() }
 })

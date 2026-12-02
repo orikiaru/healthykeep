@@ -67,8 +67,9 @@ export async function request(path, body, method = body === undefined ? 'GET' : 
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeout)
     try {
+      const jsonBody = body && Object.prototype.toString.call(body) === '[object Object]'
       const result = await fetch(origin + path, {
-        method, body, headers: { ...header, Accept: 'text/event-stream' }, cache: 'no-store', signal: controller.signal,
+        method, body: jsonBody ? JSON.stringify(body) : body, headers: { ...header, ...(jsonBody ? { 'Content-Type': 'application/json' } : {}), Accept: 'text/event-stream' }, cache: 'no-store', signal: controller.signal,
       })
       if (!result.ok) return rejectResponse(path, sentToken, {
         statusCode: result.status, header: Object.fromEntries(result.headers), data: await result.text(),

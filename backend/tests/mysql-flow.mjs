@@ -1,10 +1,13 @@
 // Run against an isolated service. The private fixture names an approved test administrator.
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import https from 'node:https';
 import {readFileSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 
+const gatewayKey = readFileSync(0, 'utf8');
+assert.ok(gatewayKey.length >= 32, 'synthetic gateway key is required');
 const adminCredentials = JSON.parse(readFileSync(process.argv[2], 'utf8').replace(/^\uFEFF/, ''));
 const base = 'http://127.0.0.1:' + (process.env.TEST_HTTP_PORT || '18766');
 const promptConfig = JSON.parse(readFileSync(process.env.HEALTHYKEEP_PROMPTS || new URL('../deploy/config/model-prompts.json', import.meta.url), 'utf8'));
@@ -44,7 +47,8 @@ const newMember = async name => {
   await api('', 'POST', 'auth/register', credentials, 409);
   const {accounts} = await api(admin.token, 'GET', 'admin/accounts');
   const account = accounts.find(row => row.username === credentials.username);
-  assert.deepEqual(Object.keys(account).sort(), ['id', 'status', 'username']);
+  assert.deepEqual(Object.keys(account).sort(), ['admin', 'id', 'status', 'username']);
+  assert.equal(account.admin, false);
   assert.equal(account.status, 'pending');
   const review = status => api(admin.token, 'POST', 'admin/review', {id: account.id, status});
   assert.deepEqual(await review('rejected'), {status:'rejected'});
@@ -71,6 +75,39 @@ await api('', 'GET', 'archive', undefined, 401);
 const metric = value => ({name:'体重',value,unit:'kg',reference:'50~70'});
 const report = (day,value) => ({day,metrics:[metric(value)]});
 const get = token => api(token,'GET','archive');
+// Change access on an active session; manual records and personal keys belong to the member.
+const restricted = await newMember('service');
+await restricted.review('service_only');
+const serviceToken = (await signIn(restricted.credentials)).token;
+const serviceArchive = await get(serviceToken);
+assert.equal(serviceArchive.admin, false);
+assert.equal(serviceArchive.platformApproved, false);
+assert.deepEqual(serviceArchive.providers, []);
+assert.deepEqual(serviceArchive.documentProviders, []);
+assert.ok(serviceArchive.keyProviders.includes('DeepSeek') && serviceArchive.keyProviders.includes('GPT'));
+await api(serviceToken,'POST','reports',report('2022-02-01','18'));
+await api(serviceToken,'POST','reports',report('2022-03-01','19'));
+const ownReports = (await get(serviceToken)).reports;
+assert.equal(ownReports.length,2);
+const unsupported = {provider:'DeepSeek',consent:true};
+await api(serviceToken,'POST','summary',unsupported,403);
+await api(serviceToken,'POST','trend',{...unsupported,code:ownReports[0].metrics[0].code,throughDay:'2022-03-01',scope:'metric'},403);
+await api(serviceToken,'POST','import/draft',{...unsupported,text:'合成项目'},403);
+await api(serviceToken,'POST','admin/review',{id:restricted.id,status:'approved'},403);
+const protectedAdmin = (await api(admin.token,'GET','admin/accounts')).accounts.find(item => item.admin);
+assert.ok(protectedAdmin);
+await api(admin.token,'POST','admin/review',{id:protectedAdmin.id,status:'service_only'},403);
+await restricted.review('approved');
+assert.equal((await get(serviceToken)).platformApproved,true);
+await restricted.review('service_only');
+const changedPassword = password();
+await api(serviceToken,'POST','auth/password',{currentPassword:restricted.credentials.password,newPassword:changedPassword});
+await api(serviceToken,'GET','archive',undefined,401);
+const limitedSession = await signIn({...restricted.credentials,password:changedPassword});
+await restricted.review('rejected');
+await api(limitedSession.token,'GET','archive',undefined,401);
+await restricted.review('service_only');
+await api(limitedSession.token,'GET','archive',undefined,401);
 assert.equal((await get(alice)).reports.length,0,'use an empty test archive');
 await api('invalid','GET','archive',undefined,401);
 assert.match(await api(alice,'GET','report?id=2x',undefined,400), /报告编号/);
@@ -472,14 +509,17 @@ async function verifyParallelImports() {
   assert.equal(exhausted.headers.get('x-healthykeep-import-busy'),null);
   assert.equal(parallelCalls,12);
 }
-const relay=http.createServer(async(req,res)=>{
+const relay=https.createServer({key:readFileSync(process.env.TEST_TLS_KEY),cert:readFileSync(process.env.NODE_EXTRA_CA_CERTS)},async(req,res)=>{
   const chunks=[];
   for await (const chunk of req) chunks.push(chunk);
-  if (req.url.startsWith('/deepseek/')) {
-    assert.equal(req.headers.authorization, undefined);
+  assert.ok(req.headers.authorization === 'Bearer ' + gatewayKey, 'unexpected platform authorization');
+  const bytes = Buffer.concat(chunks);
+  let parsed;
+  if (req.url === '/v1/chat/completions') parsed = JSON.parse(bytes);
+  const nativeChat = parsed?.messages?.[1]?.content?.some?.(part => part.type === 'file' && part.file_id);
+  if (req.url.startsWith('/deepseek/') || nativeChat) {
     nativeCalls.push(req.method + ' ' + req.url);
     res.setHeader('Content-Type','application/json');
-    const bytes = Buffer.concat(chunks);
     if (req.url === '/deepseek/files' && req.method === 'POST') {
       const form = await new Response(bytes,{headers:{'Content-Type':req.headers['content-type']}}).formData();
       assert.ok(Buffer.from(await form.get('file').arrayBuffer()).equals(nativePdf));
@@ -491,16 +531,15 @@ const relay=http.createServer(async(req,res)=>{
       assert.equal(req.url,'/deepseek/files/file-platform-fixture');
       return res.end('{}');
     }
-    assert.equal(req.url,'/deepseek/chat/completions');
-    const input = JSON.parse(bytes);
+    assert.equal(req.url,'/v1/chat/completions');
+    const input = parsed;
     assert.equal(input.model,'deepseek-flash');
     assert.deepEqual(input.messages[1].content[0],{type:'file',file_id:'file-platform-fixture'});
     const content = JSON.stringify({day:'2025-01-01',sex:'unknown',metrics:[metric('62')]});
     return res.end(JSON.stringify({choices:[{message:{content}}]}));
   }
-  const request=JSON.parse(Buffer.concat(chunks));
+  const request=parsed;
   assert.equal(req.url,'/v1/chat/completions');
-  assert.equal(req.headers.authorization,undefined);
   const instruction = request.messages[0].content;
   const reviewing = instruction === prompts.transcription + '\n' + prompts.conflictReview;
   const importing = reviewing || instruction === prompts.transcription;
@@ -764,8 +803,8 @@ try {
   const nativeResult = await platformPdf(contextToken,largePdf);
   assert.equal(nativeResult.status,200,await nativeResult.clone().text());
   assert.equal((await nativeResult.json()).attempts,2);
-  assert.deepEqual(nativeCalls,['POST /deepseek/files','POST /deepseek/chat/completions',
-    'POST /deepseek/chat/completions','DELETE /deepseek/files/file-platform-fixture']);
+  assert.deepEqual(nativeCalls,['POST /deepseek/files','POST /v1/chat/completions',
+    'POST /v1/chat/completions','DELETE /deepseek/files/file-platform-fixture']);
   for (const fixture of [{mime:'application/pdf',data:pdf,retry:true},{mime:'image/png',data:png},{mime:'application/pdf',data:largePdf}]) {
     documentFixture = fixture;
     documentCalls = 0;

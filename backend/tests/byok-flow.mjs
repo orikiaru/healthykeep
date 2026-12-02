@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import {createCipheriv, randomBytes} from "node:crypto";
-import {readFileSync} from "node:fs";
-import {execFileSync} from "node:child_process";
+import {createReadStream, readFileSync} from "node:fs";
+import {readdir} from "node:fs/promises";
+import {dirname, join} from "node:path";
+import {execFileSync, spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import https from "node:https";
 
 const [fixture, tlsPort, httpPort, personalOnlyPort] = process.argv.slice(2);
 const admin = JSON.parse(readFileSync(fixture));
 const keyPath = "/api/account/model-key?provider=";
+const gatewayPath = "/api/admin/model-key?provider=";
 async function call(method, path, token, input, status = 200, port = tlsPort) {
   const response = await fetch("https://localhost:" + port + path, {
     method, headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
@@ -27,7 +30,8 @@ const owner = await login(admin);
 const credentials = {username: "byok" + randomBytes(6).toString("hex"), password: randomBytes(24).toString("hex")};
 await call("POST", "/api/auth/register", "", credentials);
 const account = (await call("GET", "/api/admin/accounts", owner)).data().accounts.find(row => row.username === credentials.username);
-await call("POST", "/api/admin/review", owner, {id: account.id, status: "approved"});
+const review = status => call("POST", "/api/admin/review", owner, {id: account.id, status});
+await review("service_only");
 const other = await login(credentials);
 // Historical metadata may outlive the cached report text after a report is deleted.
 const fixtureMember = Number(account.id);
@@ -58,6 +62,11 @@ let gptDocuments = 0;
 let gptDuplicateFixture = false;
 let releaseDraft;
 let uploadCount = 0, deleteCount = 0, pdfRounds = 0, imageRounds = 0, rejectChat = false;
+const compatibleCalls = [];
+let downgradeDuringRound = false;
+let rejectPersonalCall = false, rejectPlatformCall = false;
+const personalSecrets = Object.fromEntries(["RouteA", "RouteB"].map(route => [route, "personal-" + randomBytes(24).toString("hex")]));
+const gatewaySecrets = Object.fromEntries(["RouteA", "RouteB"].map(route => [route, "gateway-" + randomBytes(24).toString("hex")]));
 const upstream = https.createServer({
   cert: readFileSync(process.env.HEALTHYKEEP_PERSONAL_CA),
   key: readFileSync(process.env.TEST_TLS_KEY)
@@ -68,11 +77,25 @@ const upstream = https.createServer({
     for await (const chunk of req) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks));
     assert.equal(input.model, route + "-" + kind);
-    assert.equal(req.headers.authorization, kind === "personal" ? "Bearer " + route + "-secret" : undefined);
+    const expected = kind === "personal" ? personalSecrets[route] : gatewaySecrets[route];
+    assert.ok(req.headers.authorization === "Bearer " + expected, "wrong route or credential source");
+    compatibleCalls.push(route + "/" + kind);
+    if (downgradeDuringRound && kind === "platform") {
+      downgradeDuringRound = false;
+      await review("service_only");
+    }
+    if (rejectPlatformCall && kind === "platform") {
+      res.writeHead(429, {"Content-Type":"application/problem+json"});
+      return res.end(JSON.stringify({message:"fixture", authorization:"Bearer " + gatewaySecrets[route]}));
+    }
+    if (rejectPersonalCall && kind === "personal") {
+      res.writeHead(429);
+      return res.end("fixture quota exhausted");
+    }
     res.setHeader("Content-Type", "application/json");
     return res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({day:"2025-01-01",sex:"unknown",metrics:[{name:"体重",value:"60",unit:"kg",reference:""}]})}}]}));
   }
-  assert.equal(req.headers.authorization, "Bearer " + plain);
+  assert.ok(req.headers.authorization === "Bearer " + plain, "wrong personal credential");
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = Buffer.concat(chunks);
@@ -192,6 +215,79 @@ const upstream = https.createServer({
 await new Promise(resolve => upstream.listen(Number(process.env.TEST_PERSONAL_PORT), "127.0.0.1", resolve));
 try {
   const routeDraft = (provider, token, status = 200) => call("POST", "/api/import/draft", token, {provider, consent:true, text:"route fixture"}, status);
+  const setRouteKey = async (route, token = other) => {
+    const upload = (await call("POST", keyPath + route, token)).data();
+    const routeIv = randomBytes(12);
+    const routeCipher = createCipheriv("aes-256-gcm", Buffer.from(upload.uploadKey, "hex"), routeIv);
+    routeCipher.setAAD(Buffer.from(route));
+    const encrypted = Buffer.concat([routeCipher.update(personalSecrets[route]), routeCipher.final()]);
+    await call("PUT", keyPath + route, token, {version:upload.version,envelope:Buffer.concat([routeIv,routeCipher.getAuthTag(),encrypted]).toString("hex")});
+  };
+  const envelope = (upload, aad, secret) => {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", Buffer.from(upload.uploadKey, "hex"), iv);
+    cipher.setAAD(Buffer.from(aad));
+    const encrypted = Buffer.concat([cipher.update(secret), cipher.final()]);
+    return {version:upload.version, envelope:Buffer.concat([iv,cipher.getAuthTag(),encrypted]).toString("hex")};
+  };
+  const setGateway = async (route, secret) => {
+    const target = gatewayPath + route;
+    const upload = (await call("POST", target, owner)).data();
+    const input = envelope(upload, "gateway:" + route, secret);
+    await call("PUT", target, other, input, 403);
+    await call("PUT", keyPath + route, owner, input, 400);
+    await call("PUT", target, owner, envelope(upload, route, secret), 400);
+    assert.equal((await call("PUT", target, owner, input)).data().configured, true);
+    const state = (await call("GET", target, owner)).data();
+    assert.equal(state.configured, true);
+    assert.ok(!state.uploadKey && !JSON.stringify(state).includes(secret), "gateway status exposed key material");
+    const stored = sql("SELECT HEX(sealed) FROM gateway_keys WHERE provider='" + route + "'");
+    assert.ok(stored && !Buffer.from(stored, "hex").includes(secret), "gateway key was not encrypted");
+    for (const method of ["GET", "POST", "DELETE"]) await call(method, target, other, undefined, 403);
+  };
+  const getArchive = async () => (await call("GET", "/api/archive", other)).data();
+  for (const route of ["RouteA", "RouteB"]) await call("DELETE", gatewayPath + route, owner);
+  assert.ok((await getArchive()).keyProviders.includes("RouteA"));
+  await routeDraft("RouteA", other, 403);
+  await setRouteKey("RouteA");
+  const limited = await getArchive();
+  assert.equal(limited.platformApproved, false);
+  assert.deepEqual(limited.providers, ["RouteA"]);
+  assert.deepEqual(limited.documentProviders, ["RouteA"]);
+  await routeDraft("RouteA", other);
+  await routeDraft("RouteB", other, 403);
+  rejectPersonalCall = true;
+  await routeDraft("RouteA", other, 429);
+  rejectPersonalCall = false;
+  await call("DELETE", keyPath + "RouteA", other);
+  await routeDraft("RouteA", other, 403);
+  assert.deepEqual((await getArchive()).providers, []);
+  assert.deepEqual(compatibleCalls, Array(3).fill("RouteA/personal"));
+  assert.equal(sql("SELECT COUNT(*) FROM model_route_usage WHERE member=" + fixtureMember), "0");
+  await setRouteKey("RouteA", owner);
+  const otherUpload = (await call("POST", keyPath + "RouteA", other)).data();
+  const ownerAccount = (await call("GET", "/api/admin/accounts", owner)).data().accounts.find(row => row.username === admin.username);
+  assert.ok(ownerAccount && ownerAccount.id !== account.id);
+  const forgedTarget = {...envelope(otherUpload, "RouteA", personalSecrets.RouteA), memberId:ownerAccount.id};
+  await call("PUT", keyPath + "RouteA", other, forgedTarget, 403);
+  assert.equal((await call("GET", keyPath + "RouteA", owner)).data().configured, true);
+  assert.equal((await call("GET", keyPath + "RouteA", other)).data().configured, false);
+  await review("approved");
+  assert.ok(!(await getArchive()).providers.includes("RouteA"), "a missing gateway key must not borrow another member's key");
+  await call("DELETE", keyPath + "RouteA", owner);
+  for (const route of ["RouteA", "RouteB"]) await setGateway(route, gatewaySecrets[route]);
+  for (const route of ["GPT", "DeepSeek"]) await setGateway(route, plain);
+  rejectPlatformCall = true;
+  const rejectedPlatform = await routeDraft("RouteB", other, 429);
+  rejectPlatformCall = false;
+  assert.ok(!rejectedPlatform.text.includes(gatewaySecrets.RouteB), "gateway failure leaked credential");
+  assert.equal(sql("SELECT COALESCE(SUM(count),0) FROM model_route_usage WHERE member=" + fixtureMember + " AND provider='RouteB'"), "0", "failed gateway call must refund quota");
+  compatibleCalls.length = 3;
+  downgradeDuringRound = true;
+  await routeDraft("RouteA", other, 403);
+  assert.deepEqual(compatibleCalls.slice(3), ["RouteA/platform"]);
+  assert.equal(sql("SELECT count FROM model_route_usage WHERE member=" + fixtureMember + " AND provider='RouteA'"), "1");
+  await review("approved");
   const routes = (await call("GET", "/api/archive", other)).data();
   assert.ok(routes.providers.includes("RouteA") && routes.providers.includes("RouteB"));
   assert.ok(routes.documentProviders.includes("RouteA") && routes.documentProviders.includes("RouteB"));
@@ -203,12 +299,7 @@ try {
   await routeDraft("RouteA", other, 429);
   await routeDraft("RouteB", other);
   for (const route of ["RouteA", "RouteB"]) {
-    const upload = (await call("POST", keyPath + route, other)).data();
-    const routeIv = randomBytes(12);
-    const routeCipher = createCipheriv("aes-256-gcm", Buffer.from(upload.uploadKey, "hex"), routeIv);
-    routeCipher.setAAD(Buffer.from(route));
-    const encrypted = Buffer.concat([routeCipher.update(route + "-secret"), routeCipher.final()]);
-    await call("PUT", keyPath + route, other, {version:upload.version,envelope:Buffer.concat([routeIv,routeCipher.getAuthTag(),encrypted]).toString("hex")});
+    await setRouteKey(route);
     await routeDraft(route, other);
   }
   await call("DELETE", keyPath + "RouteA", other);
@@ -329,8 +420,29 @@ try {
   assert.notEqual(readStored(), stored, "a second save needs a fresh storage IV");
   if (process.env.HK_TEST_ROTATE === "1") {
     const tool = fileURLToPath(new URL("../tools/rotate-provider-keys.py", import.meta.url));
+    const beforePersonal = sql("SELECT CONCAT(member,':',provider,':',key_version,':',HEX(sealed)) FROM provider_keys ORDER BY member,provider");
+    const beforeGateways = sql("SELECT CONCAT(provider,':',key_version,':',HEX(sealed)) FROM gateway_keys ORDER BY provider");
+    const savedGateway = sql("SELECT HEX(sealed) FROM gateway_keys WHERE provider='RouteA'");
+    assert.ok(beforePersonal && savedGateway);
+    const damagedGateway = (savedGateway.startsWith("00") ? "01" : "00") + savedGateway.slice(2);
+    try {
+      sql("UPDATE gateway_keys SET sealed=X'" + damagedGateway + "' WHERE provider='RouteA'");
+      const failedRotation = spawnSync("python3", [tool], {env:{...process.env, HEALTHYKEEP_KEY_VERSION:"2"}, encoding:"utf8"});
+      assert.ok(failedRotation.status !== 0 && !failedRotation.error, "corrupt gateway key must fail rotation");
+      assert.ok(![...Object.values(gatewaySecrets),...Object.values(personalSecrets),plain].some(secret =>
+        (failedRotation.stdout + failedRotation.stderr).includes(secret)), "rotation error exposed a credential");
+      assert.ok(sql("SELECT CONCAT(member,':',provider,':',key_version,':',HEX(sealed)) FROM provider_keys ORDER BY member,provider") === beforePersonal,
+        "failed rotation changed personal credentials");
+    } finally {
+      sql("UPDATE gateway_keys SET sealed=X'" + savedGateway + "' WHERE provider='RouteA'");
+    }
+    assert.ok(sql("SELECT CONCAT(provider,':',key_version,':',HEX(sealed)) FROM gateway_keys ORDER BY provider") === beforeGateways,
+      "failed rotation changed gateway credentials");
     execFileSync("python3", [tool], {env: {...process.env, HEALTHYKEEP_KEY_VERSION: "2"}});
-    assert.equal(sql("SELECT key_version FROM provider_keys"), "2");
+    assert.equal(sql("SELECT DISTINCT key_version FROM provider_keys"), "2");
+    assert.equal(sql("SELECT DISTINCT key_version FROM gateway_keys"), "2");
+    const afterRotation = await routeDraft("RouteB", other);
+    assert.equal(afterRotation.response.status, 200);
     console.log("PASS: stored fixture rotated to version 2; personal calls below use the new ciphertext");
   }
   const draft = (text, code, token = owner) => call("POST", "/api/import/draft", token, {provider: "GPT", consent: true, text}, code);
@@ -484,6 +596,24 @@ try {
   assert.equal((await call("DELETE", path, fresh)).data().configured, false);
   await checkPersonalGpt(fresh, false);
   await draft("platform limit", 429, fresh);
+  // Runtime artifacts belong to the isolated test directory. Do not print paths or matches.
+  const secretsToScan = [...Object.values(gatewaySecrets), ...Object.values(personalSecrets), plain].map(value => Buffer.from(value));
+  async function scanArtifacts(dir) {
+    for (const entry of await readdir(dir, {withFileTypes:true})) {
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) { await scanArtifacts(file); continue; }
+      if (!entry.isFile()) continue;
+      let tail = Buffer.alloc(0);
+      try {
+        for await (const chunk of createReadStream(file)) {
+          const bytes = Buffer.concat([tail, chunk]);
+          assert.ok(!secretsToScan.some(secret => bytes.includes(secret)), "gateway fixture leaked into a runtime artifact");
+          tail = bytes.subarray(Math.max(0, bytes.length - 128));
+        }
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+  }
+  await scanArtifacts(dirname(fixture));
   console.log("PASS: TLS, account-bound AES, isolated routes, personal calls past platform quota, upstream errors and revocation");
 } finally {
   upstream.closeAllConnections();

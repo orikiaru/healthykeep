@@ -4,6 +4,8 @@ from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
+import hashlib
+import hmac
 import os
 import secrets
 import shutil
@@ -11,6 +13,8 @@ import socket
 import subprocess
 import time
 import urllib.request
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,7 +55,7 @@ def service(name, args, port, work, env=None):
                     process.wait()
 
 
-def check_flow(label, port, env, fixture, ttl=False):
+def check_flow(label, port, env, fixture, gateway_key, ttl=False):
     # Check the server's declared-size limit before sending a request body.
     with socket.create_connection((HOST, port), timeout=5) as sock:
         sock.sendall(b"POST /api/import/draft?provider=GPT&consent=true HTTP/1.1\r\n"
@@ -66,7 +70,7 @@ def check_flow(label, port, env, fixture, ttl=False):
         options["TEST_AUTH_TTL_SECONDS"] = env["HEALTHYKEEP_SESSION_TTL_SECONDS"]
     print(f"Running {label}", flush=True)
     subprocess.run(["node", ROOT / "backend/tests/mysql-flow.mjs", fixture],
-                   env=options, check=True, timeout=300)
+                   env=options, input=gateway_key, text=True, check=True, timeout=300)
 
 
 def run(work, stack, binary):
@@ -115,7 +119,7 @@ def run(work, stack, binary):
     env.update(HEALTHYKEEP_MYSQL_HOST=HOST, HEALTHYKEEP_MYSQL_PORT=str(mysql_port),
                HEALTHYKEEP_MYSQL_DATABASE=database, HEALTHYKEEP_MYSQL_USER="hk_test",
                HEALTHYKEEP_MYSQL_PASSWORD=db_password, HEALTHYKEEP_SESSION_TTL_SECONDS="20",
-               HEALTHYKEEP_RELAY_PORT=str(relay_port), TEST_RELAY_PORT=str(relay_port),
+               TEST_RELAY_PORT=str(relay_port),
                HEALTHYKEEP_DEEPSEEK_FILE_RELAY="1",
                HEALTHYKEEP_GPT_MODEL="fixture-multimodal", HEALTHYKEEP_GPT_DOCUMENTS="1",
                HEALTHYKEEP_RULES=str(CONFIG / "indicators.json"), HEALTHYKEEP_PROMPTS=str(CONFIG / "model-prompts.json"))
@@ -131,9 +135,23 @@ def run(work, stack, binary):
                HEALTHYKEEP_MODEL_ROUTES=str(routes),
                TEST_MYSQL_DEFAULTS=str(client), TEST_MYSQL_SOCKET=str(mysql_socket), HEALTHYKEEP_TLS_PROXY_TOKEN=secrets.token_hex(32),
                HEALTHYKEEP_PERSONAL_CA=str(cert), TEST_TLS_KEY=str(key), NODE_EXTRA_CA_CERTS=str(cert),
+               HEALTHYKEEP_PLATFORM_DEEPSEEK_URL=f"https://localhost:{relay_port}/v1/chat/completions",
+               HEALTHYKEEP_PLATFORM_GPT_URL=f"https://localhost:{relay_port}/v1/chat/completions",
+               HEALTHYKEEP_PLATFORM_DEEPSEEK_FILES_URL=f"https://localhost:{relay_port}/deepseek/files",
                HEALTHYKEEP_PERSONAL_DEEPSEEK_FILES_URL=f"https://localhost:{personal_port}/files",
                HEALTHYKEEP_PERSONAL_DEEPSEEK_URL=f"https://localhost:{personal_port}/v1/chat/completions",
                TEST_PERSONAL_PORT=str(personal_port), HEALTHYKEEP_PERSONAL_GPT_URL=f"https://localhost:{personal_port}/v1/chat/completions")
+    # Only synthetic credentials enter the isolated database; no secret is printed.
+    gateway_key = secrets.token_urlsafe(32)
+    for provider in ("DeepSeek", "GPT", "RouteA", "RouteB"):
+        provider_bytes = provider.encode("utf-8")
+        derived = hmac.digest(env["HEALTHYKEEP_KEY_MASTER_1"].lower().encode("ascii"),
+                              b"HealthyKeep/gateway/" + provider_bytes, hashlib.sha256)
+        iv = secrets.token_bytes(12)
+        encrypted = AESGCM(derived).encrypt(iv, gateway_key.encode("utf-8"), b"gateway:" + provider_bytes)
+        sealed = iv + encrypted[-16:] + encrypted[:-16]
+        sql("INSERT INTO gateway_keys(provider,sealed,key_version) VALUES(UNHEX('%s'),UNHEX('%s'),1)" %
+            (provider_bytes.hex(), sealed.hex()), database)
     configured_routes = json.loads(routes.read_text())["routes"]
     for duplicate in ("routea", "gPt", "deepseek"):
         invalid = work / "invalid-routes.json"
@@ -162,7 +180,7 @@ def run(work, stack, binary):
                   f"WHERE m.name='{username}'; SELECT ROW_COUNT();", database)
     if changed != "1":
         raise RuntimeError("Expected to approve one test administrator")
-    check_flow("direct HTTP", api_port, env, fixture)
+    check_flow("direct HTTP", api_port, env, fixture, gateway_key)
 
     site = (ROOT / "frontend/web/nginx.conf.example").read_text()
     if site.count("proxy_pass http://127.0.0.1:8766;") != 1:
@@ -180,13 +198,24 @@ def run(work, stack, binary):
         f"{temp_paths}\nserver {{listen {HOST}:{proxy_port};\n{site}\n}} {tls_server} {personal_server} }}\n")
     stack.enter_context(service("nginx", ["nginx", "-p", str(work) + "/", "-c", nginx_config,
                                           "-g", "daemon off;"], proxy_port, work))
-    check_flow("nginx HTTP and Redis expiry", proxy_port, env, fixture, ttl=True)
+    check_flow("nginx HTTP and Redis expiry", proxy_port, env, fixture, gateway_key, ttl=True)
     sql("INSERT INTO recognition_usage(member,day,count) SELECT id,DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR),12 "
         f"FROM members WHERE name='{username}' ON DUPLICATE KEY UPDATE count=12", database)
     sql("UPDATE model_route_usage SET count=12 WHERE member=(SELECT id FROM members "
         f"WHERE name='{username}') AND day=DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR) AND importing=1", database)
     subprocess.run(["node", ROOT / "backend/tests/byok-flow.mjs", fixture, str(tls_port), str(proxy_port), str(byok_tls)],
                    env=env, check=True, timeout=360)
+    # Search isolated runtime artifacts without printing matching content or paths.
+    for artifact in work.rglob("*"):
+        if not artifact.is_file():
+            continue
+        with artifact.open("rb") as stream:
+            tail = b""
+            while chunk := stream.read(65536):
+                data = tail + chunk
+                if gateway_key.encode("utf-8") in data:
+                    raise RuntimeError("Synthetic gateway key leaked into a runtime artifact")
+                tail = data[-len(gateway_key):]
     statuses = (work / "status.log").read_text().splitlines()
     if "413 upstream=-" not in statuses or "200 upstream=200" not in statuses:
         raise RuntimeError("Missing nginx size-limit or forwarding result")

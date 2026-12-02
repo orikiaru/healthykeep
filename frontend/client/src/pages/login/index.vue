@@ -7,7 +7,7 @@
           <text class="auth-title">{{ registering ? '注册账号' : '登录家庭档案' }}</text>
           <label class="login-field"><text class="auth-label">账号</text><input v-model="username" class="auth-input" maxlength="80" @input="beginEditing" /></label>
           <label class="login-field"><text class="auth-label">密码</text><input v-model="password" class="auth-input" password maxlength="128" confirm-type="done" @input="beginEditing" @confirm="submit" /></label>
-          <text v-if="registering" class="auth-note">注册后须等待管理员审核通过。</text>
+          <text v-if="registering" class="auth-note">注册后请等待管理员审批；获批后可使用档案和个人密钥，公共额度由管理员决定。</text>
           <picker v-else :range="memoryOptions" range-key="label" :value="memoryIndex" @change="changeMemory">
             <view class="memory"><text>本机登录偏好</text><text>{{ memoryOptions[memoryIndex].label }} ⌄</text></view>
           </picker>
@@ -82,7 +82,7 @@ async function submit() {
     if (registering.value) {
       await request('/api/auth/register', credentials)
       switchMode()
-      message.value = '注册成功，请等待管理员审核后登录。'
+      message.value = '注册申请已提交，请等待管理员审批后登录。'
       return
     }
     const session = await request('/api/auth/token', credentials)

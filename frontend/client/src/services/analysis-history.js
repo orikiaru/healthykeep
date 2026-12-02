@@ -46,8 +46,9 @@ export function createAnalysisHistory(state, { path, request, onGenerated }) {
 
   function generate(regenerate, confirm) {
     if (!state.checked || regenerate !== Boolean(state.historyId)) return
-    return run('generate', async current => {
+    return run('confirm', async current => {
       if (!await confirm() || !current()) return
+      state.pending = 'generate'
       const body = { ...selection, consent: true }
       if (regenerate) body.regenerate = true
       const result = await request(path, body)

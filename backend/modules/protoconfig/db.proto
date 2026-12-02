@@ -77,6 +77,12 @@ rpcdata ProviderKeyRow db(provider_keys) {
     3 [db key_version] uint32_t iKeyVersion;
 }
 
+rpcdata GatewayKeyRow db(gateway_keys) {
+    0 [db provider] [dbkey] [dbtype VARBINARY 32] string sProvider;
+    1 [db sealed] [dbtype VARBINARY 4096] string sSealed;
+    2 [db key_version] uint32_t iKeyVersion;
+}
+
 rpcdata AnalysisEntry json db(analysis_history) {
     0 [json id] [db id] [dbkey, autoincrement] uint64_t iId;
     1 [nojson] [db member] uint64_t iMember;

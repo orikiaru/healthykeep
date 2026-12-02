@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import BrandHeader from '../../components/BrandHeader.vue'
+import AiProgress from '../../components/AiProgress.vue'
 import { request, forgetPassword, clearSession, restoreSession } from '../../services/session.js'
 import MetricReport from './MetricReport.vue'
 import ReportEditor from './ReportEditor.vue'
@@ -230,6 +231,10 @@ function printReport() { window.print() }
           <button v-if="archive.admin" class="client-quiet" :disabled="busy" @click="openPage('/pages/accounts/index')">账号审核</button>
           <button class="client-quiet" :disabled="busy" @click="logout">退出</button>
         </view>
+        <view v-if="archive && archive.platformApproved === false" class="subpanel">
+          公共模型额度未开通，仍可管理档案并使用个人模型密钥。
+          <button class="client-quiet" @click="openPage('/pages/keys/index')">配置个人模型密钥</button>
+        </view>
         <view v-if="archive" class="tools-panel">
           <view class="date-tools">
             <text>体检日期</text>
@@ -272,7 +277,8 @@ function printReport() { window.print() }
             </template>
             <button v-else-if="summaryState.error" class="client-quiet" @click="summaryActions.check()">重试查询历史摘要</button>
           </view>
-          <text v-if="summaryState.pending" class="muted">{{ summaryState.pending === 'check' ? '正在查询历史摘要…' : summaryState.pending === 'view' ? '正在读取历史摘要…' : '正在生成摘要…' }}</text>
+          <AiProgress v-if="summaryState.pending === 'generate'" kind="summary" />
+          <text v-else-if="summaryState.pending === 'check' || summaryState.pending === 'view'" class="muted">{{ summaryState.pending === 'check' ? '正在查询历史摘要…' : '正在读取历史摘要…' }}</text>
           <text v-if="summaryState.error" class="auth-error">{{ summaryState.error }}</text>
           <text v-if="summaryState.summary" selectable class="summary">{{ summaryState.summary }}</text>
         </view>

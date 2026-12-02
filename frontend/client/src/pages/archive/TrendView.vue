@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { request } from '../../services/session.js'
+import AiProgress from '../../components/AiProgress.vue'
 import { formatMetric } from './report-model.js'
 import { contextReports, panelFigure, trendData, trendRequestBody } from './trend-model.mjs'
 
@@ -27,6 +28,7 @@ const historyId = ref(0)
 const historyBusy = ref(false)
 const historyError = ref('')
 const viewing = ref(false)
+const progress = ref(null)
 let lookupGeneration = 0
 let generation = 0
 const scopes = computed(() => [
@@ -48,6 +50,7 @@ const observations = computed(() => data.value.observations.map(point => ({
 function resetAnalysis() {
   ++generation
   busy.value = viewing.value = consent.value = previewOpen.value = false
+  progress.value = null
   error.value = summary.value = ''
 }
 function chooseScope(value) {
@@ -114,12 +117,13 @@ async function analyze() {
   if (!canAnalyze.value) return
   const ticket = ++generation
   busy.value = true
+  progress.value = null
   error.value = ''
   const body = trendRequestBody({ code: data.value.code, throughDay: props.day, provider: provider.value,
     consent: consent.value, scope: scope.value, days: days.value, sourceIds: files.value })
   if (historyId.value) body.regenerate = true
   try {
-    const result = await request('/api/trend', body, 'POST')
+    const result = await request('/api/trend', body, 'POST', { onProgress: state => { if (ticket === generation) progress.value = state } })
     if (ticket === generation) {
       summary.value = result.summary
       historyId.value = result.historyId || 0
@@ -203,7 +207,7 @@ async function analyze() {
         <checkbox-group @change="consent = $event.detail.value.length > 0"><label class="check"><checkbox value="agree" :checked="consent" :disabled="busy" />同意将当前指标历史{{ scope === 'metric' ? '' : '和所选范围内的指标' }}发送给所选模型（含日期、项目名、原值、单位和参考范围）</label></checkbox-group>
         <button class="client-primary" :disabled="!canAnalyze" :loading="busy" @click="analyze">{{ busy ? '处理中…' : historyId ? '重新分析' : '分析趋势并给出建议' }}</button>
         <text v-if="viewing" class="muted result">正在读取上次分析…</text>
-        <text v-else-if="busy" class="muted result">分析完成后可在历史记录中查看。</text>
+        <AiProgress v-else-if="busy" kind="trend" :state="progress" />
         <text v-if="error" class="error result">{{ error }}</text>
         <text v-if="summary" selectable class="result">{{ summary }}</text>
       </template>

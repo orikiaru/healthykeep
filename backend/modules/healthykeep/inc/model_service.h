@@ -28,7 +28,7 @@ class ModelService
 	static std::string ModelName(const std::string& sProvider);
 	static std::string PersonalModel(const std::string& sProvider);
 	static std::string RouteUrl(const std::string& sProvider, bool bPersonal);
-	static std::vector<std::string> DocumentProviders(bool bPersonalDeepSeek, bool bPersonalGpt = false);
+	static bool SupportsDocuments(const std::string& sProvider, bool bPersonal);
 	static OI::Coro::TaskResult<ServiceStatus> ImportDraft(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static OI::Coro::TaskResult<ServiceStatus> ImportDocument(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, const std::string& sMimeType, const std::string& sFile, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static OI::Coro::TaskResult<ServiceStatus> Summarize(uint64_t iMemberId, bool bTls, bool bHistoryOnly, const OI::RpcData::AnalysisRequest& stSelection, OI::RpcData::SummaryResult& stResult);
@@ -36,6 +36,8 @@ class ModelService
 	static OI::Coro::TaskResult<ServiceStatus> SuggestStandard(uint64_t iActorId, bool bTls, const OI::RpcData::StandardSuggestionRequest& stInput, OI::RpcData::StandardSuggestion& stResult);
 
   private:
+	static std::string DeepSeekFilesUrl(bool bPersonal);
+	static OI::Coro::TaskResult<std::string> SendModel(const ModelRoute& stRoute, OI::Http::Request& stRequest, std::shared_ptr<RecognitionProgress> pProgress);
 	static OI::Coro::TaskResult<std::string> UploadDeepSeekPdf(const std::string& sUrl, const std::string& sKey, const std::string& sFile);
 	static OI::Coro::Task DeleteDeepSeekPdf(std::string sUrl, const std::string& sKey);
 	struct DraftPass
@@ -47,8 +49,8 @@ class ModelService
 	static DraftPass ValidateDraft(std::string sText, const DraftPass* pBaseline, const std::vector<std::string>& vConflicts, bool bPdf);
 	static Json::Value DecodeModelObject(std::string sText);
 	static OI::RpcData::ImportResult Reconcile(const std::vector<DraftPass>& vPasses, std::vector<std::string>& vConflicts, bool bPdf);
-	static OI::Coro::TaskResult<std::string> RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType = {}, const std::vector<std::string>& vConflicts = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pPlatformFileId = nullptr);
-	static OI::Coro::TaskResult<OI::RpcData::ImportResult> Import(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sSource, const std::string& sMimeType, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pPlatformFileId = nullptr);
+	static OI::Coro::TaskResult<std::string> RequestModel(uint64_t iMemberId, const std::string& sDay, bool bImporting, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sSource, const std::string& sMimeType = {}, const std::vector<std::string>& vConflicts = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pFileId = nullptr);
+	static OI::Coro::TaskResult<OI::RpcData::ImportResult> Import(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sSource, const std::string& sMimeType, std::shared_ptr<RecognitionProgress> pProgress = nullptr, std::string* pFileId = nullptr);
 	enum class AnalysisMode
 	{
 		Lookup,

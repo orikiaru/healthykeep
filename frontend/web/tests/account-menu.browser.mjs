@@ -108,6 +108,38 @@ describe("工作台账号菜单", () => {
     }
   });
 
+  it("管理员从待审批选择服务档、完整权限或停用，管理员本人不显示改档按钮", async () => {
+    const page = await browser.newPage();
+    const applicant = {id:22,username:"fixture-applicant",status:"pending",admin:false};
+    const administrator = {id:11,username:"fixture-admin",status:"approved",admin:true};
+    const reviews = [];
+    try {
+      await mockAccountApi(page, administrator.username, true);
+      await page.route("**/api/admin/accounts", route => route.fulfill({json:{accounts:[administrator,applicant]}}));
+      await page.route("**/api/admin/review", route => {
+        const review = route.request().postDataJSON();
+        reviews.push(review);
+        applicant.status = review.status;
+        return route.fulfill({json:{status:review.status}});
+      });
+      await page.goto(url + "/desktop.html");
+      await page.getByLabel("账号", {exact:true}).fill(administrator.username);
+      await page.getByLabel("密码", {exact:true}).fill("fixture-password");
+      await page.getByRole("button", {name:"登录",exact:true}).click();
+      await openAccountPage(page, page.locator("details.account-menu"), "账号审核");
+      const row = page.locator(".admin-row").filter({hasText:applicant.username});
+      assert.equal(await row.getByRole("button").first().innerText(), "批准");
+      assert.equal(await page.locator(".admin-row").filter({hasText:administrator.username}).getByRole("button").count(),0);
+      for (const [button, expected] of [["仅开通服务","仅服务"],["批准","已批准"],["停用","已停用"]]) {
+        await row.getByRole("button",{name:button,exact:true}).click();
+        await row.getByText(new RegExp(expected)).waitFor();
+      }
+      assert.deepEqual(reviews, ["service_only","approved","rejected"].map(status => ({id:applicant.id,status})));
+    } finally {
+      await page.close();
+    }
+  });
+
   it("只有平台 DeepSeek 时也能给 DeepSeek 和 ChatGPT 各自设置加密个人密钥", async () => {
     const page = await browser.newPage();
     try {
@@ -134,6 +166,7 @@ describe("工作台账号菜单", () => {
       await page.getByLabel("密码", {exact: true}).fill("fixturepassword");
       await page.getByRole("button", {name: "登录", exact: true}).click();
       await openAccountPage(page, page.locator("details.account-menu"), "个人模型密钥");
+      assert.equal(await page.getByRole("button", {name:"公共模型密钥"}).count(), 0);
       const input = page.getByLabel("个人 API key");
       assert.equal(await input.getAttribute("type"), "password");
       const select = page.getByLabel("提供商");
@@ -159,6 +192,50 @@ describe("工作台账号菜单", () => {
       await page.close();
     }
   });
+  it("管理员单独管理公共模型密钥并使用公共信封", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.route("https://healthykeep.test/**", async route => {
+        const response = await route.fetch({url: url + new URL(route.request().url()).pathname});
+        await route.fulfill({response});
+      });
+      await mockAccountApi(page, "admin-fixture", true);
+      const key = randomBytes(32), secret = randomBytes(24).toString("hex");
+      let submitted, gatewayCalls = 0;
+      await page.route("**/api/account/model-key?*", route => route.fulfill({json:{configured:false}}));
+      await page.route("**/api/admin/model-key?*", async route => {
+        gatewayCalls++;
+        const req = route.request(), method = req.method();
+        const body = {configured:method === "PUT"};
+        if (method === "POST") Object.assign(body,{uploadKey:key.toString("hex"),version:1});
+        if (method === "PUT") submitted = req.postDataJSON();
+        await route.fulfill({json:body});
+      });
+      await page.goto("https://healthykeep.test/desktop.html");
+      await page.getByLabel("账号", {exact:true}).fill("admin-fixture");
+      await page.getByLabel("密码", {exact:true}).fill("fixturepassword");
+      await page.getByRole("button", {name:"登录",exact:true}).click();
+      await openAccountPage(page, page.locator("details.account-menu"), "个人模型密钥");
+      assert.equal(gatewayCalls, 0, "公共状态只在选择公共模式后读取");
+      await page.getByRole("button", {name:"公共模型密钥",exact:true}).click();
+      await page.getByText("尚未配置公共模型密钥。").waitFor();
+      const input = page.getByLabel("公共 API key");
+      assert.equal(await input.getAttribute("type"), "password");
+      await input.fill(secret);
+      await page.getByRole("button", {name:"保存密钥"}).click();
+      await page.getByText("已保存公共模型密钥", {exact:true}).waitFor();
+      assert.equal(await input.inputValue(), "");
+      assert.ok(!JSON.stringify(submitted).includes(secret));
+      const bytes = Buffer.from(submitted.envelope,"hex");
+      const decipher = createDecipheriv("aes-256-gcm",key,bytes.subarray(0,12));
+      decipher.setAAD(Buffer.from("gateway:DeepSeek"));
+      decipher.setAuthTag(bytes.subarray(12,28));
+      assert.ok(Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString() === secret);
+      await page.getByRole("button",{name:"撤销公共密钥"}).click();
+      await page.getByText("已撤销公共模型密钥",{exact:true}).waitFor();
+    } finally { await page.close(); }
+  });
+
   it("个人 DeepSeek 可在原件和仅文字间切换，每次切换需重新同意", async () => {
     const page = await browser.newPage();
     try {

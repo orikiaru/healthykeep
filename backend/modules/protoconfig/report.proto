@@ -153,6 +153,7 @@ rpcdata ReviewableAccount json {
     0 [json id] uint64_t iMemberId;
     1 [json username] string sUsername;
     2 [json status] string sStatus;
+    3 [json admin] bool bIsAdmin;
 }
 rpcdata AccountList json {
     0 [json accounts] vector<ReviewableAccount> vAccounts;
@@ -175,6 +176,8 @@ rpcdata ArchiveResult json {
     4 [json comparison] vector<MetricComparison> vComparison;
     5 [json documentProviders] vector<string> vDocumentProviders;
     6 [json importConcurrency] uint32_t iImportConcurrency;
+    7 [json platformApproved] bool bPlatformApproved;
+    8 [json keyProviders] vector<string> vKeyProviders;
 }
 rpcdata ReportResult json {
     0 [json day] string sDay;

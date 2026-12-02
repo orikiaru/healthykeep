@@ -31,7 +31,7 @@ test('本地会话读取未返回时，表单可见并能手动登录', async ()
       }
       if (path === '/api/archive') {
         assert.equal(req.headers().authorization,'Bearer synthetic-new-session')
-        return route.fulfill({json:{member:'合成账号',reports:[],providers:[]}})
+        return route.fulfill({json:{member:'合成账号',reports:[],providers:[],platformApproved:false,keyProviders:['DeepSeek','GPT']}})
       }
       return route.fulfill({json:{entries:[],sources:[]}})
     })
@@ -40,6 +40,8 @@ test('本地会话读取未返回时，表单可见并能手动登录', async ()
     await page.locator('input[type=password]').fill('fixture-password')
     await page.getByText('登录',{exact:true}).click()
     await page.getByText('手动录入',{exact:true}).waitFor({timeout:5000})
+    await page.getByText('配置个人模型密钥',{exact:true}).waitFor()
+    assert.equal(await page.getByText('生成摘要',{exact:true}).count(), 0)
     assert.equal(logins, 1)
   } finally { await browser.close(); await server.close() }
 })
