@@ -22,7 +22,7 @@ for sql in backend/module/mysql_script/*.sql; do
 done
 ```
 
-以上循环仅用于空库初始化。已有部署先备份并核对结构，按部署版本差异增量导入生成的 `provider_keys.sql`、`report_metrics.sql`、`source_pages.sql`、`analysis_history.sql` 和 `pending_imports.sql`，不要重复执行全量初始化；检查命令退出状态和错误。再执行 `backend/tools/backfill-analysis-history.sql` 回填已有分析历史，检查退出状态；先确认生成目录包含所有所需 SQL。原 SQLite 数据不自动迁移。
+以上循环仅用于空库初始化。已有部署先备份并核对结构，按部署版本差异增量导入生成的 `provider_keys.sql`、`report_metrics.sql`、`source_pages.sql`、`analysis_history.sql`、`pending_imports.sql` 和 `model_route_usage.sql`，不要重复执行全量初始化；检查命令退出状态和错误。再执行 `backend/tools/backfill-analysis-history.sql` 回填已有分析历史，检查退出状态；先确认生成目录包含所有所需 SQL。本项目不兼容或迁移原 SQLite 数据。
 
 设置业务进程环境变量：`HEALTHYKEEP_MYSQL_HOST`（默认 `127.0.0.1`）、`HEALTHYKEEP_MYSQL_PORT`（默认 `3306`）、`HEALTHYKEEP_MYSQL_DATABASE`（默认 `healthykeep`）、必填的 `HEALTHYKEEP_MYSQL_USER`、`HEALTHYKEEP_MYSQL_PASSWORD` 和可选的 `HEALTHYKEEP_MYSQL_CA`（CA 文件路径）。通过安全的环境注入方式提供密码。 Redis 地址、端口和超时在 `backend/deploy/config/healthykeep.toml` 的 `[RedisClient]` 中配置；如实例启用认证，通过安全的环境注入方式设置 `HEALTHYKEEP_REDIS_PASSWORD`。部署时应使用专用 Redis 并限制网络访问。
 
@@ -58,7 +58,7 @@ node frontend/web/dev-server.mjs
 
 管理员可以手工输入关键词和可选单位，也可以从本人的未匹配项目开始。点击「AI 推荐标签」后，服务会把关键词、单位及标准目录发给所选模型。推荐结果供管理员核对，保存后才成为全局匹配规则。关键词冲突时项目保留原名待核对。
 
-业务服务向本机转发服务的 `/v1/chat/completions` 发请求；模型提供商密钥只配置到转发进程。`backend/deploy/relay.yaml` 提供 LiteLLM Proxy 的线路示例：
+内置平台线路向本机转发服务的 `/v1/chat/completions` 发请求；平台模型提供商密钥配置到转发进程。`backend/deploy/relay.yaml` 提供 LiteLLM Proxy 的线路示例：
 
 ```sh
 python -m pip install 'litellm[proxy]'
@@ -66,6 +66,37 @@ litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
 ```
 
 为转发进程安全注入 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`。业务服务的 `HEALTHYKEEP_RELAY_PORT` 默认为 4000，`HEALTHYKEEP_DEEPSEEK_MODEL` 默认为 `family-deepseek`。设置 `HEALTHYKEEP_GPT_MODEL` 后开放 GPT 线路。能直接接收内联 PDF 和图片的兼容转发可启用 `HEALTHYKEEP_GPT_DOCUMENTS=1` 或 `HEALTHYKEEP_DEEPSEEK_DOCUMENTS=1`。
+
+可通过 `HEALTHYKEEP_MODEL_ROUTES` 指向 JSON 文件，添加多个 Chat Completions 兼容线路。以下无密钥示例使用占位的 HTTPS 平台转发地址；部署前替换为实际可访问、校验证书并由转发端注入平台凭据的地址。个人地址须为所选兼容提供商的 HTTPS 聊天端点，模型名须由该端点支持。业务进程和代理应信任上游证书；测试或私有 CA 可使用 `HEALTHYKEEP_PERSONAL_CA` 指向 CA 文件。
+
+```json
+{
+  "routes": [
+    {
+      "id": "ClinicA",
+      "platformUrl": "https://relay.example.com/clinic-a/v1/chat/completions",
+      "platformModel": "clinic-a-model",
+      "personalUrl": "https://api.openai.com/v1/chat/completions",
+      "personalModel": "gpt-4.1-mini",
+      "documents": true
+    },
+    {
+      "id": "ClinicB",
+      "platformUrl": "https://relay.example.com/clinic-b/v1/chat/completions",
+      "platformModel": "clinic-b-model",
+      "personalUrl": "https://api.example.com/v1/chat/completions",
+      "personalModel": "compatible-model",
+      "documents": false
+    }
+  ]
+}
+```
+
+```sh
+export HEALTHYKEEP_MODEL_ROUTES=/etc/healthykeep/model-routes.json
+```
+
+`id` 为 1–32 个 ASCII 字母、数字、连字符或下划线，作为界面显示名、密钥和用量的稳定标识；ID 忽略大小写后不得重复，也不得与内置 `DeepSeek`、`GPT` 重名，冲突会使启动失败。不要在 URL 或配置文件中写入密钥。`documents` 表示该线路的平台和个人端点都接受兼容的内联 PDF 和图片；仅在两者都支持时启用。配置在启动时读取，修改后重启。更换线路的地址或模型时保留 ID 会继续使用该 ID 下已存的个人密钥和当天额度；需新隔离时使用新 ID。内置线路仍沿用原有环境变量和默认行为。
 
 平台额度使用 DeepSeek 原生文件识别时，先在同一回环端口配置下列三条路由，再为 HealthyKeep 业务服务设置 `HEALTHYKEEP_DEEPSEEK_FILE_RELAY=1`。转发仅供可信本机进程使用，向固定的 DeepSeek HTTPS 上游注入平台密钥并校验证书。聊天路由须逐块转发 SSE，使用 nginx 时设置 `proxy_buffering off`。
 
@@ -75,7 +106,9 @@ litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
 | `DELETE /deepseek/files/{id}` | `DELETE https://api.deepseek.com/files/{id}` |
 | `POST /deepseek/chat/completions` | `POST https://api.deepseek.com/v1/chat/completions` |
 
-每位成员每天有 12 次平台识别模型调用。服务先校验单份原件最多 8 MiB，在上传 PDF 到模型提供商前预留首轮额度。已用完额度返回 429。识别通常用两次调用，有分歧时再用一次。转发上传端点还需为 multipart 请求头和表单字段留出空间。
+每位成员的每条线路每天有 12 次平台识别模型调用。服务先校验单份原件最多 8 MiB，在上传 PDF 到模型提供商前预留首轮额度。已用完额度返回 429。识别通常用两次调用，有分歧时再用一次。转发上传端点还需为 multipart 请求头和表单字段留出空间。
+
+升级到线路额度版本时，先备份并增量导入 `model_route_usage.sql`，再统一切换所有业务写入进程；新旧版本不要同时处理模型请求。每条线路当天首次计数时继承该成员旧版同用途当日共享用量，避免升级重置额度；后续按线路分别计数，北京时间次日开始独立计算。保留旧 `usage` 和 `recognition_usage` 表供升级当天继承。
 
 报告识别、指标趋势分析和标准标签推荐共用服务端维护的提示词配置文件。默认路径为 `backend/deploy/config/model-prompts.json`，可通过 `HEALTHYKEEP_PROMPTS` 指定其他路径。更新提示词后重启 HealthyKeep 业务服务即可生效。
 
@@ -91,11 +124,13 @@ litellm --config backend/deploy/relay.yaml --host 127.0.0.1 --port 4000
 
 指标可携带来源文件及 `sourcePage` 页码。从指标入口查看 PDF 时，服务首次按需调用 `qpdf` 截取单页并缓存到 `source_pages`，后续复用缓存；单页访问沿用原件的成员授权。模型未提供页码或识别结果页码不一致时不猜测页码：指标入口从第 1 页开始单页浏览并提示未记录来源页码，可前后翻页；图片使用第一页。查看器可显式下载完整原件。
 
-Web 识别常规报告时，支持文件的模型可以接收 PDF 或图片原件；选择文字模型时，可核对本机 OCR 提取的文字或粘贴报告文字，同意后仅发送文字。常规文件以约 100 KB 为目标，优先压缩图片并保留 PDF 的文字层。CT 和核磁图片单独选择，仅支持文件模型，可按原始清晰度上传原件。每次最多发送 8 MiB，独立解析两次，遇到分歧最多复核一次。平台额度按成员每天识别 12 次、分析 5 次计算，每次实际模型请求计一次；个人模型不计入平台额度，但提供商仍可能返回 429。体检日期上限与每日调用额度均按北京时间计算，每日额度在北京时间零点切换。性别也参与两次识别的核对；无法确认时为未知，草稿由本人核对后保存。AI 推荐标准时只提供该报告性别适用的标准；不能仅凭体检人性别将通用项目判为专属项目。
+Web 识别常规报告时，支持文件的模型可以接收 PDF 或图片原件；选择文字模型时，可核对本机 OCR 提取的文字或粘贴报告文字，同意后仅发送文字。常规文件以约 100 KB 为目标，优先压缩图片并保留 PDF 的文字层。CT 和核磁图片单独选择，仅支持文件模型，可按原始清晰度上传原件。每次最多发送 8 MiB，独立解析两次，遇到分歧最多复核一次。平台额度按成员、线路每天识别 12 次、分析 5 次计算，每次实际模型请求计一次；个人模型不计入平台额度，但提供商仍可能返回 429。体检日期上限与每日调用额度均按北京时间计算，每日额度在北京时间零点切换。性别也参与两次识别的核对；无法确认时为未知，草稿由本人核对后保存。AI 推荐标准时只提供该报告性别适用的标准；不能仅凭体检人性别将通用项目判为专属项目。
 
-个人 DeepSeek 和开启原生文件转发的平台 DeepSeek 均可用 `deepseek-flash` 识别文件。JPEG、PNG、WebP 图片内联发送。每份 PDF 只向提供商上传一次，按富版式解析并设置一小时到期。独立识别与复核复用同一文件 ID，结束后通过框架 HTTP 客户端发送无正文 DELETE 清理文件。提供商的 PDF 解析按页收费。
+个人 GPT 线路可发送内联 PDF 和图片，所选个人模型须支持文件输入；平台 GPT 须开启 `HEALTHYKEEP_GPT_DOCUMENTS=1` 并由转发端支持相同的 Chat Completions 文件格式。个人 DeepSeek 和开启原生文件转发的平台 DeepSeek 均可用 `deepseek-flash` 识别文件。JPEG、PNG、WebP 图片内联发送。每份 PDF 只向提供商上传一次，按富版式解析并设置一小时到期。独立识别与复核复用同一文件 ID，结束后通过框架 HTTP 客户端发送无正文 DELETE 清理文件。提供商的 PDF 解析按页收费。
 
-PDF 识别先保存原始文件，再从所属成员的暂存原件读取并启动识别；识别期间返回页面后，已启动的 PDF 任务继续运行。成功的结果保存在「待确认的 PDF 表单」，下次登录同一账号可继续核对并保存为正式报告；任务进行中服务进程重启不会自动恢复。原件、待确认表单及报告均按登录成员归属隔离，确认保存前不会成为正式报告。请勿将文件、表单内容或凭据写入日志。
+PDF 识别先保存原始文件，再从所属成员的暂存原件读取并启动识别；识别期间返回页面后，已启动的 PDF 任务继续运行。成功的结果保存在「待确认的 PDF 表单」，下次登录同一账号可继续核对并保存为正式报告；任务进行中服务进程重启不会自动恢复。核对页可删除整份待确认表单，重新登录后不再提示；删除校验成员归属，正式报告仍引用的来源原件会保留。原件、待确认表单及报告均按登录成员归属隔离，确认保存前不会成为正式报告。请勿将文件、表单内容或凭据写入日志。
+
+Web 可一次选择多份 PDF，逐份串行上传和识别并显示各自进度；失败的文件可单独重试，成功的待确认表单可分别重新打开核对。返回页面后已提交的任务继续，尚未开始的文件需重新选择。各份原件及指标页码分别关联，原件保留原始字节，常规报告发送前可压缩。
 
 识别请求使用同一个 POST 接口：Web 通过 `Accept: text/event-stream` 协商 SSE 实时进度，普通 JSON 客户端仍可使用原有响应。模型增量只向客户端报告识别阶段和输出活动时间，不展示模型增量内容；连续 100 秒无实际输出会超时，每轮最多等待 5 分钟。旧的非流式个人模型接口超时为 75 秒。
 

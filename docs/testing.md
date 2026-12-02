@@ -4,13 +4,13 @@
 
 ## Linux 单线程服务
 
-准备普通 Linux 用户、Git、CMake、C++20 编译器和 Python 3.8+。将 MySQL 8 的 `mysqld` 和 `mysql`、支持 `GETEX` 的 Redis 6.2+ 的 `redis-server`、nginx、Node.js 22.12+、`qpdf` 和 `prlimit` 放到 `PATH` 中。Linux x86-64 的框架依赖见 [openidea SDK 说明](../vendor/openidea/cbaselib/3rd/prebuilt/linux-x64/README.md)。
+准备普通 Linux 用户、Git、CMake、C++20 编译器和 Python 3.8+；密钥轮换回归需要 Python 的 `PyMySQL` 和 `cryptography`。将 MySQL 8 的 `mysqld` 和 `mysql`、支持 `GETEX` 的 Redis 6.2+ 的 `redis-server`、nginx、Node.js 22.12+、`qpdf` 和 `prlimit` 放到 `PATH` 中。Linux x86-64 的框架依赖见 [openidea SDK 说明](../vendor/openidea/cbaselib/3rd/prebuilt/linux-x64/README.md)。
 
 ```sh
 git submodule update --init --recursive
 cmake -S . -B build/service -DCMAKE_BUILD_TYPE=Release
 cmake --build build/service --target healthykeep --parallel 2
-python3 backend/tests/run-linux-flow.py
+HK_TEST_ROTATE=1 python3 backend/tests/run-linux-flow.py
 ```
 
 [Linux 回归入口](../backend/tests/run-linux-flow.py) 在私有临时目录启动 MySQL、Redis、业务服务和 nginx，使用回环地址及临时端口。它从项目 SQL 初始化空库，经注册接口创建随机管理员，再在该库中授予审核权限。退出时清理本次启动的进程、数据库和临时凭据。若在另一份同版本源码中编译，可将 `HK_TEST_BINARY` 指向对应的 Linux 可执行文件。
@@ -24,9 +24,9 @@ PASS: direct HTTP, nginx, Redis expiry and upload limits. Test services stopped.
 | 业务场景 | 关键通过条件 |
 | --- | --- |
 | 账号、角色与会话 | 待审核及被拒账号登录返回 403。普通账号无法审核或修改标准。改密使两个旧令牌均失效，退出撤销当前令牌，空闲超时返回 401。 |
-| 同日补录 | 空名称跳过，新项目添加，已有空字段补齐。重复值及数值等价格式保持原版本；同名结果、单位或参考值冲突时返回 409，整批回滚。并发补录保留两边新增的项目。 |
-| 档案与录入来源 | 跨成员读取被拒绝。原件与 JPEG 缩略图读回的类型和字节正确，同一成员的相同原件去重。删除一处引用保留其他引用，批量移除只影响选定来源。 |
-| 识别、复核与额度 | 核对通用转发每轮收到的文档字节，DeepSeek 原生线路每轮收到同一文件 ID。分歧触发第三次复核，仍不一致返回 422。达到每日调用上限返回 429。精确 8 MiB 的 PDF 可识别，超一字节时直连和代理均返回 413。 |
+| 同日补录 | 空名称跳过，新项目添加，已有空字段补齐。重复值及数值等价格式保持原版本；同名结果、单位或参考值冲突时返回 409，整批回滚。并发补录保留两边新增的项目；两个并发 PUT 使用相同 revision 时，一个成功、另一个返回 409。 |
+| 档案与录入来源 | 跨成员读取被拒绝。原件与 JPEG 缩略图读回的类型和字节正确，同一成员的相同原件去重。删除一处引用保留其他引用，批量移除只影响选定来源。删除整份待确认表单后重新读取不到，其他成员不可删除，已归档报告引用的原件保留。 |
+| 识别、复核与额度 | 核对通用转发每轮收到的文档字节，DeepSeek 原生线路每轮收到同一文件 ID。分歧触发第三次复核，仍不一致返回 422。不同线路按成员和用途分别计数，达到该线路每日调用上限返回 429。精确 8 MiB 的 PDF 可识别，超一字节时直连和代理均返回 413。 |
 | 标准库与趋势 | 管理员确认采用后关键词才参与拟合。歧义保留原名，适用性别参与筛选。趋势仅使用本人成员、指定项目和截止日期的数据，重复调用命中缓存。 |
 
 ## 识别实时进度回归
@@ -51,14 +51,14 @@ npm --prefix frontend/web run build
 npm install --prefix "$HOME/.cache/healthykeep-browser" --no-save playwright@1.62.1
 export NODE_PATH="$HOME/.cache/healthykeep-browser/node_modules"
 "$NODE_PATH/.bin/playwright" install chromium
-node --test frontend/web/tests/trend-references.test.mjs frontend/web/tests/account-menu.browser.mjs
+node --test frontend/web/tests/trend-references.test.mjs frontend/web/tests/account-menu.browser.mjs frontend/web/tests/batch-import.browser.mjs
 ```
 
 在已安装 Edge 的工作站上可设置 `HK_BROWSER_CHANNEL=msedge`，跳过 Chromium 下载。Windows PowerShell 使用 `$env:NODE_PATH` 指定包含 `playwright` 的 `node_modules` 目录，使用 `$env:HK_BROWSER_CHANNEL = 'msedge'` 选择 Edge，最后一条 Node 命令相同。
 
 - [账号菜单浏览器用例](../frontend/web/tests/account-menu.browser.mjs) 自动启动本地生产构建预览，模拟两种身份的 API 响应。普通用户和管理员各跑 320px、1440px 两种视口。验证两个页签共用一个菜单、审核入口按角色显示、Esc 恢复焦点、点外部收起、退出撤销请求，以及窄屏长账号无横向滚动。
 - 从档案进入修改密码后返回档案。从指标标准库输入搜索词后进入修改密码或审核，点取消、返回按钮或浏览器后退，回到标准库并保留搜索词。
-- [参考线用例](../frontend/web/tests/trend-references.test.mjs) 检查不同报告的参考上下限、就近补线、来源及报告原文。缺单边界、定性文字、不同单位和不同性别分别有断言。本次 Edge 浏览器及参考线回归共 16 项通过，零失败、零跳过。
+- [参考线用例](../frontend/web/tests/trend-references.test.mjs) 检查不同报告的参考上下限、就近补线、来源及报告原文。缺单边界、定性文字、不同单位和不同性别分别有断言。该用例的通过数量以本次运行输出为准。
 
 ## 部署后只读检查
 
@@ -78,16 +78,19 @@ node frontend/web/tests/deployment-smoke.mjs "${HEALTHYKEEP_URL:?请设置本次
 | 来源预览与删除 | 给两项指标绑定同一来源，给第三项绑定另一来源。展开缩略图对照原件，依次验证单项移除、按来源批量移除和取消；保存后重新打开报告核对保留项。 |
 | 真实模型线路 | 在已配置且获授权的线路上逐条用合成报告验证文档支持、独立识别与趋势建议。记录模型、输入类型、状态和实际调用次数。 |
 | 报告原件查看 | Edge 回归验证按指标关联查看本次和上次原件、两页 PDF 翻页以及按原名下载的字节与原件一致。 |
-| PDF 后台与归属 | 待验证：上传原始 PDF 后返回页面，任务完成后以同一账号重新登录核对待确认表单并保存，其他成员无法读取；服务重启期间任务不自动恢复。核对原件上传、后续读取和下载字节，失败不产生正式报告。 |
-| 分页溯源 | 待验证：原始 PDF 完整保留，首次按需提取单页并缓存、后续复用且成员授权与原件一致；核对页码边界、同名跨页、重复导入、失败按页重试、图片第一页、模型无页码或结果不一致及旧报告时不猜页码，指标入口从第 1 页单页浏览、显示未记录页码提示并可前后翻页，以及完整原件下载。 |
+| PDF 后台与归属 | 业务回归覆盖上传后返回、后台完成、重新登录读取、跨成员拒绝和保存；核对失败不产生正式报告。服务重启期间任务不自动恢复。 |
+| 批量 PDF 与整份删除 | 选择多份 PDF，核对每份依次处理、进度、原件和页码；失败单独重试，成功表单可重新打开。删除整份待确认表单后复查归属与已归档来源保留。 |
+| 分页溯源 | 用两页 PDF 检查分页权限、越界、按页重试、缓存和原件下载。核对同名指标在各页的来源；两次识别给出的页码不一致时应为未知。打开缺失页码的旧记录，应提示「该指标未记录来源页码」，并允许从第一页翻阅。 |
 | 趋势分析范围 | Edge 回归验证三档预览及切换范围和日期重置同意；Linux 回归验证三档趋势的后端范围校验。预览及模型输入只含日期、项目名、原值、单位和参考范围，无文件或 ID。 |
 | 移动客户端 | 浏览器的窄屏回归覆盖 Web 布局。涉及相机、文件选择、原生存储或网络桥接时，另在相应 Android、iOS 或微信真机验证并记录机型与系统版本。 |
+
+中文合成多列表格的照片、文字 PDF 和扫描 PDF 已做 OCR 测试；其中 `10^9/L` 被误读为 `1079/L`，识别结果必须由用户核对，不能推断真实复杂报告的准确率。
 
 提交或发布记录写明 Git 提交号、Linux 构建类型、运行的测试入口和结果。真实模型调用与真机验证单列记录，便于区分已验证的环境。
 
 ## BYOK 验收状态
 
-前端构建通过，Edge 浏览器与参考线回归共 16 项通过。Linux 四核机 Release 单线程完整回归在 `HK_TEST_ROTATE=1` 下通过：覆盖轮换后实际调用、平台额度耗尽后个人调用、上游 401、429、503、超时 504、连接失败 502、撤销后平台 429，以及 TLS 和成员隔离。真实提供商线路和生产 HTTPS 尚未验证。隔离环境使用合成凭据检查成员和线路隔离、保存及撤销、HTTP 入口拒绝、可信 HTTPS 入口、个人线路失败不回退、上游错误与脱敏；核对日志和响应不含秘密。客户端与提供商两段均须 TLS，HTTP 代理必须清空 `X-HealthyKeep-Tls`，HTTPS 代理必须覆盖客户端同名头。不得将真实密钥、代理令牌、根密钥或个人数据写入仓库、日志或测试记录。轮换工具实现后另行验证新旧版本解密、重加密与恢复。
+前端构建及浏览器回归结果以本次运行记录为准。Linux 四核机 Release 单线程完整回归在 `HK_TEST_ROTATE=1` 下通过：覆盖轮换后实际调用、平台额度耗尽后个人调用、上游 401、429、503、超时 504、连接失败 502、撤销后平台 429，以及 TLS 和成员隔离。合成线路还核对不同 ID 的地址、模型、个人密钥与平台额度隔离，拒绝与已有 ID 大小写等价的配置；GPT 平台及个人文件请求核对 PDF 文件名、MIME、字节和 PNG 字节。真实提供商线路和生产 HTTPS 尚未验证。隔离环境使用合成凭据检查成员和线路隔离、保存及撤销、HTTP 入口拒绝、可信 HTTPS 入口、个人线路失败不回退、上游错误与脱敏；核对日志和响应不含秘密。客户端与提供商两段均须 TLS，HTTP 代理必须清空 `X-HealthyKeep-Tls`，HTTPS 代理必须覆盖客户端同名头。不得将真实密钥、代理令牌、根密钥或个人数据写入仓库、日志或测试记录。本次 `HK_TEST_ROTATE=1` 回归验证新旧版本解密、重加密及轮换后调用。
 
 轮换回归在安装 Python `PyMySQL` 和 `cryptography` 后运行 `HK_TEST_ROTATE=1 python3 backend/tests/run-linux-flow.py`；脚本为隔离实例生成临时版本根密钥。生产轮换的数据库和密钥环境变量及操作顺序见 [README](../README.md)。
 
