@@ -39,7 +39,7 @@ mysql --database="${HEALTHYKEEP_MYSQL_DATABASE:-healthykeep}" < backend/module/m
 mysql --database="${HEALTHYKEEP_MYSQL_DATABASE:-healthykeep}" < backend/module/mysql_script/analysis_inputs.sql
 ```
 
-导入成功后切换业务程序。旧分析正文和历史编号继续保留，重新生成成功后，新表指向该组输入的最新版本。删除报告时，同时清理依赖该报告的分析历史和缓存；旧摘要没有依赖记录时按比较日期匹配，旧趋势没有依赖记录时按截止日保守清理，因此可能同时删除未实际使用该报告的旧趋势。
+导入成功后切换业务程序。旧分析正文和历史编号继续保留，重新生成成功后，新表指向该组输入的最新版本。删除报告时，按成员和报告引用清理依赖该报告的分析历史和缓存。
 
 设置业务进程环境变量：`HEALTHYKEEP_MYSQL_HOST`（默认 `127.0.0.1`）、`HEALTHYKEEP_MYSQL_PORT`（默认 `3306`）、`HEALTHYKEEP_MYSQL_DATABASE`（默认 `healthykeep`）、必填的 `HEALTHYKEEP_MYSQL_USER`、`HEALTHYKEEP_MYSQL_PASSWORD` 和可选的 `HEALTHYKEEP_MYSQL_CA`（CA 文件路径）。通过安全的环境注入方式提供密码。进程读入口令后从自身环境删除 `HEALTHYKEEP_MYSQL_PASSWORD`；口令只留在数据库驱动中供重连，不写入业务表。升级前先备份，并导入 `backend/module/mysql_script/process_secrets.sql`。Redis 地址、端口和超时在 `backend/deploy/config/healthykeep.toml` 的 `[RedisClient]` 中配置。如实例启用认证，在 `process_secrets` 尚无 `redis-auth` 记录时，从 `HEALTHYKEEP_REDIS_PASSWORD` 导入一次并随即从进程环境删除；已有记录以库为准，环境变量不再覆盖。部署时应使用专用 Redis 并限制网络访问。
 

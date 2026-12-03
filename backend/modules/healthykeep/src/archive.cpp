@@ -273,14 +273,10 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::Erase(uint64_t iMemberId, uint64
 		RequestError::Check(iRevision > 0, 400, "缺少报告版本");
 		OI::Db::Batch stBatch;
 		SourceStore::LockMember(stBatch, iMemberId);
-		// Older entries lack exact inputs. Comparisons have two explicit dates;
-		// a legacy trend can only contain observations up to its cutoff.
-		stBatch.Add("DELETE h,s,a FROM reports r JOIN analysis_history h ON h.member=r.member "
-		            "LEFT JOIN analysis_inputs d ON d.member=h.member AND d.fingerprint=h.fingerprint "
+		stBatch.Add("DELETE h,s,a FROM analysis_inputs d JOIN analysis_history h ON h.member=d.member AND h.fingerprint=d.fingerprint "
 		            "LEFT JOIN summaries s ON s.member=h.member AND s.fingerprint=h.fingerprint "
 		            "LEFT JOIN analysis_heads a ON a.member=h.member AND a.version_fingerprint=h.fingerprint "
-		            "WHERE r.member=? AND r.id=? AND (d.report_id=r.id OR (d.report_id IS NULL AND "
-		            "((h.scope='comparison' AND r.day IN (h.context_day,h.through_day)) OR (h.scope<>'comparison' AND r.day<=h.through_day))))",
+		            "WHERE d.member=? AND d.report_id=?",
 		    {iMemberId, iReportId});
 		stBatch.Add("DELETE d FROM analysis_inputs d LEFT JOIN analysis_history h ON h.member=d.member AND h.fingerprint=d.fingerprint WHERE d.member=? AND h.id IS NULL", {iMemberId});
 		stBatch.AddExpectAffected(1, "DELETE FROM reports WHERE member=? AND id=? AND revision=?", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(iReportId), OI::Db::Parameter(iRevision)});
