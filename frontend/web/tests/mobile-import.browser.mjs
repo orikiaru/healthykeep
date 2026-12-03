@@ -87,6 +87,13 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
       if (path === '/api/archive') return json({ member: '虚构成员', admin: false, reports: [], providers: ['GPT'], documentProviders: ['GPT'], importConcurrency: 2 })
       if (path === '/api/account/model-key') return json({ configured: false })
       if (path === '/api/analysis/history') return json({ total: 0, hasMore: false, entries: [] })
+      if (path === '/api/reports/preview') {
+        const [row] = req.postDataJSON().metrics
+        assert.ok(sources.has(row.sourceId))
+        return json({added:0,updated:0,ignored:0,conflicts:[{
+          name:row.name,reason:'合成值有分歧',incoming:row,saved:{value:'17',unit:'',reference:'',sourcePage:1},
+        }]})
+      }
       if (path === '/api/import/pending') {
         if (req.method() === 'DELETE') { for (const id of req.postDataJSON().sourceIds) drafts.delete(id); return json({deleted:true}) }
         if (url.searchParams.has('id')) return json(drafts.get(Number(url.searchParams.get('id'))))
@@ -181,6 +188,9 @@ test('照片和 PDF 可混选、追加及移除，原件与草稿逐份保留，
     }
     await page.locator('.file-card').filter({ hasText: 'large.pdf' }).getByText('核对表单').click()
     await page.getByText('第 2 页', { exact: true }).waitFor()
+    await page.getByText('合成值有分歧', {exact:true}).waitFor()
+    await page.getByText('已有：17 · 第 1 页', {exact:true}).waitFor()
+    assert.equal(saves.length,0)
     await click('保存报告')
     await page.getByText('报告已保存。', { exact: true }).waitFor()
     assert.equal(saves.length, 1)

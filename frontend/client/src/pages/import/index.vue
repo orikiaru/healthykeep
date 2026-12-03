@@ -265,7 +265,7 @@ function size(bytes) { return (bytes / 1024).toFixed(1) + ' KB' }
             </view>
             <view class="note">最多同时识别 {{ concurrency }} 份。每份独立解析两次，有分歧时再核对一次。离开后可从待确认表单继续核对，尚未提交的文件需要重新选择。</view>
             <checkbox-group class="option" @change="agreed = !!$event.detail.value.length">
-              <label><checkbox value="consent" :checked="agreed" :disabled="started" />同意将所选原件的识别副本发送给 {{ routeNames[providerIndex] }}</label>
+              <label><checkbox value="consent" :checked="agreed" :disabled="started" />文件可能包含姓名等个人信息。同意将所选原件的识别副本发送给 {{ routeNames[providerIndex] }}</label>
             </checkbox-group>
             <button class="client-primary" :disabled="!ready || !agreed || choosing" @click="start">{{ rows.length > 1 ? '开始批量识别' : '开始识别' }}</button>
           </template>

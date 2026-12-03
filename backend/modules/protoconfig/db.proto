@@ -30,6 +30,13 @@ rpcdata SummaryRow db(summaries) {
     1 [db fingerprint] [dbkey] [dbtype VARBINARY 64] string sFingerprint;
     2 [db summary] [dbtype TEXT] string sSummary;
 }
+rpcdata AnalysisInputRow db(analysis_inputs) {
+    0 [db member] [dbkey] uint64_t iMember;
+    1 [db fingerprint] [dbkey] [dbtype VARBINARY 64] string sFingerprint;
+    2 [db report_id] [dbkey] uint64_t iReportId;
+    3 [db revision] uint32_t iRevision;
+    index idx_input_report(iMember,iReportId);
+}
 rpcdata AnalysisHeadRow db(analysis_heads) {
     0 [db member] [dbkey] uint64_t iMember;
     1 [db input_fingerprint] [dbkey] [dbtype VARBINARY 64] string sInputFingerprint;

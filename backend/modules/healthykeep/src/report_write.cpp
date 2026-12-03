@@ -277,6 +277,74 @@ OI::Coro::Task ArchiveMgr::PersistReport(ArchivedReport& stReport, const ReportW
 	co_await Transaction(std::move(stBatch), 409, "报告版本已变更、来源已失效或无权操作");
 }
 
+OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::Preview(uint64_t iMemberId, const ReportWrite& stInput, OI::RpcData::IntakePreview& stResult)
+{
+	try
+	{
+		RequestError::Check(ReportDate::Valid(stInput.sDay) && stInput.vMetrics.size() <= 250, 400, "请核对日期和指标数量");
+		const auto sSex = IndicatorCatalog::ReportSex(stInput.sSex);
+		auto& stCatalog = IndicatorCatalog::Instance();
+		co_await stCatalog.Refresh();
+		const auto stTarget = co_await LoadForWrite(iMemberId, 0, stInput.sDay);
+		RequestError::Check(stTarget.sSex == "unknown" || sSex == "unknown" || sSex == stTarget.sSex, 409, "当天报告的体检人性别不同");
+		std::map<std::string, ArchivedMetric> mRows;
+		for (const auto& stMetric : stTarget.vMetrics)
+		{
+			mRows.emplace(stCatalog.Key(stMetric.sName), stMetric);
+		}
+		for (const auto& stEntry : stInput.vMetrics)
+		{
+			if (ReportText::Trim(stEntry.sName).empty())
+			{
+				continue;
+			}
+			OI::RpcData::ReportMetric stMetric(stEntry.sName, stEntry.sValue, stEntry.sUnit, stEntry.sReference, stEntry.iSourcePage);
+			auto stIncoming = stCatalog.ParseMetric(stMetric, true);
+			stIncoming.iSourceId = stEntry.iSourceId;
+			auto [it, bAdded] = mRows.emplace(stCatalog.Key(stIncoming.sName), stIncoming);
+			if (bAdded)
+			{
+				++stResult.iAdded;
+				continue;
+			}
+			auto stMerged = it->second;
+			try
+			{
+				if (ReportIntake::Supplement(stMerged, stIncoming))
+				{
+					it->second = std::move(stMerged);
+					++stResult.iUpdated;
+				}
+				else
+				{
+					++stResult.iIgnored;
+				}
+			}
+			catch (const RequestError& stError)
+			{
+				if (stError.iStatus != 409)
+				{
+					throw;
+				}
+				auto& stConflict = stResult.vConflicts.emplace_back();
+				stConflict.sName = stMetric.sName;
+				stConflict.sReason = stError.what();
+				stConflict.stIncoming = std::move(stMetric);
+				const auto& stSaved = it->second;
+				if (stCatalog.VisibleMetric(stSaved, stTarget.sSex))
+				{
+					stConflict.stSaved = OI::RpcData::ReportMetric(stSaved.sName, stSaved.sValue, stSaved.sUnit, stSaved.sReference, stSaved.iSourcePage);
+				}
+			}
+		}
+		co_return ServiceStatus{};
+	}
+	catch (const std::exception& stError)
+	{
+		co_return ServiceStatus::FromException(stError);
+	}
+}
+
 OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::Save(uint64_t iMemberId, uint64_t iReportId, const ReportWrite& stInput, SaveReportResult& stResult)
 {
 	try

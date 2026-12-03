@@ -79,6 +79,7 @@ int32_t HealthServer::Init()
 	Register("GET", "/api/archive", GetArchive);
 	Register("GET", "/api/report", GetReport);
 	Register("POST", "/api/reports", CreateReport);
+	Register("POST", "/api/reports/preview", PreviewReport);
 	Register("PUT", "/api/reports", UpdateReport);
 	Register("DELETE", "/api/reports", DeleteReport);
 	Register("GET", "/api/report/source/match", MatchPdf);
@@ -228,6 +229,23 @@ OI::Coro::Task HealthServer::GetReport(const OI::Http::Request& stRequest, OI::H
 		const uint64_t iReportId = ReadId(stRequest);
 		OI::RpcData::ReportResult stResult;
 		const auto stStatus = co_await ArchiveMgr::Instance().GetReport(iMemberId, iReportId, stResult);
+		Reply(stResponse, stStatus, stResult);
+	}
+	catch (const std::exception& stError)
+	{
+		ReplyError(stResponse, ServiceStatus::FromException(stError));
+	}
+}
+
+OI::Coro::Task HealthServer::PreviewReport(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
+{
+	try
+	{
+		const uint64_t iMemberId = co_await Authenticate(stRequest, stResponse);
+		OI::RpcData::ReportWrite stReport;
+		RequestError::Check(stRequest.GetJson(stReport) == OI_OK, 400, "报告格式错误");
+		OI::RpcData::IntakePreview stResult;
+		const auto stStatus = co_await ArchiveMgr::Instance().Preview(iMemberId, stReport, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)

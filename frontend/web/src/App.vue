@@ -1,4 +1,5 @@
 <script setup>
+import { useIntakePreview, readingLabel } from "../../client/src/services/intake-preview.js"
 import { originalFiles } from "../../client/src/services/report-files-types.js";
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
 import {
@@ -59,6 +60,8 @@ const access = ref(""),
   selectedFile = ref(null),
   uploadFile = ref(null),
   fileKind = ref("report");
+const { result: intakePreview, error: previewError, loading: previewLoading, preview } = useIntakePreview(day, sex, metrics,
+  data => api('/api/reports/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }))
 const historyRevision = ref(0), pendingDraftIds = ref([]);
 const historyDetail = ref(false);
 const historyCount = ref(null), pendingCount = ref(null);
@@ -666,6 +669,7 @@ function resumeDraft(source, draft) {
   reportSources.value = [source];
   pendingDraftIds.value = [source.id];
   metrics.value = draft.metrics.map(row => metricRow(row, source.id));
+  void preview();
   status.value = "请对照原件核对指标，确认保存后纳入正式报告。";
 }
 async function closeEditor() {
@@ -1049,6 +1053,7 @@ async function recognize() {
       reportSources.value.push(storedSource);
     }
     metrics.value = [...prior, ...draft.metrics.map(row => metricRow(row, id))];
+    if (!editing.value) void preview();
     selectedFile.value = null;
     uploadFile.value = null;
     source.value = "";
@@ -1383,6 +1388,20 @@ function printReport() {
         </select>
       </label>
       <p v-if="!editing"><template v-if="sameDayReport">当天已有报告（体检人性别：{{ sexLabels[reportSex(sameDayReport.sex)] }}）。</template>只填指标名称也可以保存。同日同名指标可补全空字段，相同内容会忽略，两边都填了但值不同时会提示冲突。</p>
+      <div v-if="!editing">
+        <button type="button" :disabled="busy || previewLoading" @click="preview">预览同日补录</button>
+        <div v-if="previewError">{{ previewError }}</div>
+        <div v-if="intakePreview">
+          新增 {{ intakePreview.added }} 项 · 补全 {{ intakePreview.updated }} 项 · 重复 {{ intakePreview.ignored }} 项 · 待核对 {{ intakePreview.conflicts.length }} 项
+          <div v-for="(item, index) in intakePreview.conflicts" :key="index" class="intake-conflict">
+            <div>{{ item.reason }}</div>
+            <div class="intake-readings">
+              <div>已有：{{ readingLabel(item.saved) }}</div>
+              <div>本次：{{ readingLabel(item.incoming) }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
       <input ref="sourcePicker" type="file" hidden :accept="sourceFileTypes" @change="attachFile" />
       <fieldset v-for="(metric, i) in metrics" :key="metric.key">
         <legend>指标 {{ i + 1 }}</legend>
@@ -1497,7 +1516,7 @@ function printReport() {
       <p>每份报告独立解析两次，有分歧时再核对一次。使用平台额度时，每人每条线路每天最多调用识别模型 12 次。使用个人密钥时按提供商规则计费。</p>
       <label
         ><input v-model="consent" type="checkbox" required />
-        {{ sendFile ? "同意将所选文件发送给模型" : "同意仅将上方报告文字发送给模型" }}</label
+        {{ sendFile ? "文件可能包含姓名等个人信息。同意将所选文件发送给模型" : "同意仅将上方报告文字发送给模型" }}</label
       ><button :disabled="reading || !importProviders.length || (sendFile ? !uploadFile : !source.trim())">
         开始识别</button
       ><button
@@ -1512,3 +1531,9 @@ function printReport() {
     <p id="status" role="status">{{ status }}</p>
   </main>
 </template>
+
+<style scoped>
+.intake-conflict { margin: 10px 0; padding: 10px 12px; border-left: 3px solid #ad602e; background: #fcf7f1; }
+.intake-readings { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 6px; }
+.intake-readings > * { flex: 1 1 140px; overflow-wrap: anywhere; }
+</style>

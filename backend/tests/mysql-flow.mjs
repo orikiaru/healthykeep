@@ -117,6 +117,13 @@ assert.match(await api(alice,'POST','summary',{provider:'DeepSeek',consent:1},40
 assert.deepEqual(await api(alice,'POST','reports',report('2024-01-01','60')), {saved:true,added:1,updated:0,ignored:0});
 await api(alice,'POST','reports',report('2025-01-01','62'));
 await api(alice,'POST','reports',report('2025-01-01','99'),409);
+const previewRows = {day:'2025-01-01',metrics:[metric('62.00'),metric('99'),{name:'合成新指标',value:'5'}]};
+const preview = await api(alice,'POST','reports/preview',previewRows);
+assert.deepEqual([preview.added,preview.updated,preview.ignored,preview.conflicts.length],[1,0,1,1]);
+assert.equal(preview.conflicts[0].saved.value,'62');
+assert.equal(preview.conflicts[0].incoming.value,'99');
+assert.equal((await get(alice)).reports[0].metrics.length,1);
+await api('','POST','reports/preview',previewRows,401);
 const archive = await get(alice);
 assert.equal(archive.comparison[0].delta,'+2');
 assert.equal((await get(bob)).reports.length,0);
@@ -535,6 +542,10 @@ async function verifyAnalysisVersions() {
     assert.equal((await api(owner,'POST','summary/history',{provider:'DeepSeek'})).historyId,last.historyId);
     assert.equal((await api(owner,'GET','analysis/history')).total,5);
     assert.equal(versionedAnalyses.length,5);
+    await api(owner,'POST','reports',report('2025-01-01','62'));
+    const unrelated = (await get(owner)).reports[0];
+    await api(owner,'DELETE','reports?id='+unrelated.id,{revision:unrelated.revision});
+    assert.equal((await api(owner,'GET','analysis/detail?id='+last.historyId)).summary,last.summary);
     const history = () => api(owner,'GET','analysis/history');
     const remove = (token,id,status=200) => api(token,'DELETE','analysis/history?id=' + id,undefined,status);
     await remove(bob,last.historyId,404);
@@ -559,7 +570,8 @@ async function verifyAnalysisVersions() {
     assert.deepEqual(await remove(owner,versions.trend.first.historyId),{deleted:true});
     assert.equal((await trendProbe()).cached,false);
     assert.equal((await history()).total,1);
-    assert.deepEqual(await remove(owner,versions.summary.second.historyId),{deleted:true});
+    await api(owner,'DELETE','reports?id='+latestReport.id,{revision:latestReport.revision});
+    await api(owner,'GET','analysis/detail?id='+versions.summary.second.historyId,undefined,404);
     const empty = await history();
     assert.equal(empty.total,0);
     assert.deepEqual(empty.entries,[]);
@@ -777,7 +789,17 @@ const relay=https.createServer({key:readFileSync(process.env.TEST_TLS_KEY),cert:
     calls++;
     weight=allDisagree?String(60+calls):calls===2?'63':'62';
   }
-  if (instruction === prompts.summary) assert.ok(!JSON.stringify(request.messages[1]).includes('sourceId'));
+  assert.ok(!JSON.stringify(request.messages).includes('合成身份甲'));
+  assert.ok(!JSON.stringify(request.messages).includes('合成单位乙'));
+  if (instruction === prompts.summary) {
+    const facts = JSON.parse(request.messages[1].content);
+    for (const item of facts.comparison) {
+      assert.deepEqual(Object.keys(item).sort(), ['current','name','previous']);
+      for (const field of [item.current,item.previous].filter(Boolean)) {
+        assert.deepEqual(Object.keys(field).sort(), ['reference','unit','value']);
+      }
+    }
+  }
   const recognizedSex = !Array.isArray(part) && calls === 2 ? 'male' : 'female';
   const recognized = {...report('2025-01-01',weight), sex: recognizedSex};
   if (importing && !Array.isArray(part) && !reviewing) {
@@ -793,7 +815,7 @@ try {
   await verifyPhotoDrafts();
   await verifyAnalysisVersions();
   const selector={provider:'DeepSeek',consent:true};
-  const draft=await api(alice,'POST','import/draft',{...selector,text:'合成报告'});
+  const draft=await api(alice,'POST','import/draft',{...selector,text:'姓 名：\n合成身份甲\n工作单位：合成单位乙\n合成报告'});
   assert.equal(draft.attempts,3);
   assert.equal(draft.sex,'female');
   assert.equal(draft.metrics.find(row=>row.name==='体重').value,'62');

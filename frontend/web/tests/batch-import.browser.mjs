@@ -80,6 +80,13 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
         drafts.set(id,draft);
         await route.fulfill({json:draft}); modelActive = false; return;
       }
+      if (path === "/api/reports/preview") {
+        const [row] = req.postDataJSON().metrics;
+        assert.equal(row.sourcePage,row.sourceId);
+        return route.fulfill({json:{added:0,updated:0,ignored:0,conflicts:[{
+          name:row.name,reason:"合成指标需要核对",incoming:row,saved:{value:"17",unit:"",reference:"",sourcePage:1},
+        }]}});
+      }
       if (path === "/api/reports" && req.method() === "POST") { saves.push(req.postDataJSON()); return route.fulfill({json:{added:1,updated:0,ignored:0}}); }
       return route.fulfill({status:404,body:"Unexpected " + req.method() + " " + path});
     });
@@ -128,6 +135,10 @@ test("多 PDF 分别识别、失败重试并保留来源和页码", async () => 
     assert.equal(calls.filter(x=>x===1).length,2); assert.equal(calls.filter(x=>x===2).length,2);
     await b.getByRole("button",{name:"核对表单"}).click();
     await page.locator("#editor .source-thumbnail img").waitFor();
+    await page.getByText("合成指标需要核对",{exact:true}).waitFor();
+    await page.getByText("已有：17 · 第 1 页",{exact:true}).waitFor();
+    await page.getByText("本次：2 · 第 2 页",{exact:true}).waitFor();
+    assert.equal(saves.length,0);
     await page.getByRole("button",{name:"查看来源原件：b.pdf"}).click();
     await page.getByLabel("PDF 第 2 页",{exact:true}).waitFor();
     assert.deepEqual(requestedPages,[[2,2]]);

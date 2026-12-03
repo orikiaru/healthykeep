@@ -36,9 +36,10 @@ cmake --build build/service --target healthykeep
 
 ```sh
 mysql --database="${HEALTHYKEEP_MYSQL_DATABASE:-healthykeep}" < backend/module/mysql_script/analysis_heads.sql
+mysql --database="${HEALTHYKEEP_MYSQL_DATABASE:-healthykeep}" < backend/module/mysql_script/analysis_inputs.sql
 ```
 
-导入成功后切换业务程序。旧分析正文和历史编号继续保留，重新生成成功后，新表指向该组输入的最新版本。
+导入成功后切换业务程序。旧分析正文和历史编号继续保留，重新生成成功后，新表指向该组输入的最新版本。删除报告时，同时清理依赖该报告的分析历史和缓存；旧摘要没有依赖记录时按比较日期匹配，旧趋势没有依赖记录时按截止日保守清理，因此可能同时删除未实际使用该报告的旧趋势。
 
 设置业务进程环境变量：`HEALTHYKEEP_MYSQL_HOST`（默认 `127.0.0.1`）、`HEALTHYKEEP_MYSQL_PORT`（默认 `3306`）、`HEALTHYKEEP_MYSQL_DATABASE`（默认 `healthykeep`）、必填的 `HEALTHYKEEP_MYSQL_USER`、`HEALTHYKEEP_MYSQL_PASSWORD` 和可选的 `HEALTHYKEEP_MYSQL_CA`（CA 文件路径）。通过安全的环境注入方式提供密码。进程读入口令后从自身环境删除 `HEALTHYKEEP_MYSQL_PASSWORD`；口令只留在数据库驱动中供重连，不写入业务表。升级前先备份，并导入 `backend/module/mysql_script/process_secrets.sql`。Redis 地址、端口和超时在 `backend/deploy/config/healthykeep.toml` 的 `[RedisClient]` 中配置。如实例启用认证，在 `process_secrets` 尚无 `redis-auth` 记录时，从 `HEALTHYKEEP_REDIS_PASSWORD` 导入一次并随即从进程环境删除；已有记录以库为准，环境变量不再覆盖。部署时应使用专用 Redis 并限制网络访问。
 
@@ -126,6 +127,8 @@ Linux 业务进程和密钥轮换工具会禁用 core dump。使用真实凭据�
 
 升级到线路额度版本时，先备份并增量导入 `model_route_usage.sql`，再统一切换所有业务写入进程；新旧版本不要同时处理模型请求。每条线路当天首次计数时继承该成员旧版同用途当日共享用量，避免升级重置额度；后续按线路分别计数，北京时间次日开始独立计算。保留旧 `usage` 和 `recognition_usage` 表供升级当天继承。
 
+识别文本、摘要和趋势发送模型前会按身份标签过滤整行，例如姓名、单位、证件号码及联系方式；这只是按标签匹配，并不能保证去除所有身份信息，同行的其他内容也会被删除。照片和 PDF 附件未做此过滤，仍可能包含身份信息，发送前应确认。
+
 报告识别、指标趋势分析和标准标签推荐共用服务端维护的提示词配置文件。默认路径为 `backend/deploy/config/model-prompts.json`，可通过 `HEALTHYKEEP_PROMPTS` 指定其他路径。更新提示词后重启 HealthyKeep 业务服务即可生效。
 
 个人模型密钥的服务端接口按成员和提供商隔离；已配置个人密钥时使用该线路的个人凭据，失败不会自动回退平台额度。未配置或撤销个人密钥时，仅审核通过且平台线路可用的账号可以使用平台额度；否则不能回退到平台线路。请勿在聊天中发送密钥。在 HTTPS Web 入口登录后，从右上角账号菜单进入「个人模型密钥」，选择线路后保存或撤销；模型选择处显示个人密钥或平台额度。个人密钥目录始终提供「ChatGPT (OpenAI API)」（内部线路名 GPT）；保存个人密钥后可使用，既无个人密钥也无可用平台额度时不能调用该线路。端到端验证进度见[交接记录](todo.md)。
@@ -137,6 +140,8 @@ Linux 业务进程和密钥轮换工具会禁用 core dump。使用真实凭据�
 服务和轮换工具通过安全环境注入独立的 64 位十六进制随机密钥 `HEALTHYKEEP_PROCESS_WRAPPING_KEY`。此密钥应在数据库外托管并单独备份。进程凭据用该密钥分域派生的密钥加密后写入 `process_secrets`，附加数据为记录名和版本。
 
 轮换时先让所有写入进程使用新的 `HEALTHYKEEP_KEY_VERSION`，并确保新旧根密钥都已在 `process_secrets`（缺行时工具会从同名环境变量导入，不会覆盖已有行），再运行 `python3 backend/tools/rotate-provider-keys.py`。工具先单独提交根密钥导入，再在同一事务中重加密并核验个人表与公共表，全部成功后提交，失败回滚。运行环境需安装 Python 的 `PyMySQL` 和 `cryptography`，并提供 `HEALTHYKEEP_KEY_VERSION`、MySQL 环境变量（可选 CA），以及尚未入库的根密钥。备份并确认所有记录已迁移后再停用旧根密钥。根密钥、代理令牌和提供商密钥不得写入仓库、日志或错误输出。调用 `qpdf` 时子进程只收到 `PATH`。
+
+同日录入可先调用只读的 `POST /api/reports/preview`，查看新增、补全、忽略和冲突，不会保存报告；最终保存时仍重新校验。删除报告需提供当前版本，并清理不再引用的来源文件。
 
 同一成员、同一天的同一规范化原名按一条指标合并：不存在则新增，已有空字段可补全，完全重复忽略。如果原值、单位或参考范围存在不同的非空值，整批返回 409，需打开原报告编辑修正。空名称行忽略；有名称但暂无结果的项目可保留待补。
 

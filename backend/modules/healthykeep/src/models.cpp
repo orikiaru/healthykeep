@@ -26,6 +26,77 @@
 std::atomic_flag ModelService::m_stModelInUse = ATOMIC_FLAG_INIT;
 OI::RpcData::ModelPromptConfig ModelService::m_stPrompts;
 
+namespace
+{
+class ModelPrivacy
+{
+  public:
+	static std::string FilterText(const std::string& sText)
+	{
+		std::string sFiltered;
+		bool bNextLineContainsIdentity = false;
+		size_t iStart = 0;
+		while (iStart < sText.size())
+		{
+			const auto iEnd = sText.find_first_of("\r\n", iStart);
+			const auto sLine = sText.substr(iStart, iEnd - iStart);
+			std::string sCompact = sLine;
+			std::erase_if(sCompact, [](unsigned char iByte)
+			{
+				return iByte == ' ' || iByte == '\t';
+			});
+			bool bIdentifying = bNextLineContainsIdentity;
+			if (!sCompact.empty())
+			{
+				bNextLineContainsIdentity = false;
+			}
+			for (const char* pLabel : {"姓名", "受检人：", "受检人:", "工作单位", "体检单位", "公司名称", "公司名", "单位名称", "身份证", "证件号码", "手机号", "联系电话", "家庭住址", "通讯地址", "体检编号", "报告编号", "有限公司", "股份公司"})
+			{
+				if (sCompact.find(pLabel) != std::string::npos)
+				{
+					bIdentifying = true;
+					std::string sLabel(pLabel);
+					if (sCompact == sLabel || sCompact == sLabel + ":" || sCompact == sLabel + "：")
+					{
+						bNextLineContainsIdentity = true;
+					}
+					break;
+				}
+			}
+			if (!bIdentifying)
+			{
+				sFiltered += sLine;
+				if (iEnd != std::string::npos)
+				{
+					sFiltered += '\n';
+				}
+			}
+			if (iEnd == std::string::npos)
+			{
+				break;
+			}
+			iStart = sText.find_first_not_of("\r\n", iEnd);
+		}
+		return sFiltered;
+	}
+
+	static void FilterFields(Json::Value& stValue)
+	{
+		if (stValue.isString())
+		{
+			stValue = FilterText(stValue.asString());
+		}
+		else if (stValue.isObject() || stValue.isArray())
+		{
+			for (auto& stField : stValue)
+			{
+				FilterFields(stField);
+			}
+		}
+	}
+};
+}
+
 void ModelService::InitPrompts()
 {
 	const auto sRules = ServiceSettings::Environment("HEALTHYKEEP_RULES", "backend/deploy/config/indicators.json");
@@ -424,6 +495,7 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 	{
 		Json::Value stReviewFields;
 		OI::Rpc::ToJsonValue(stReviewFields["conflictFields"], vConflicts);
+		ModelPrivacy::FilterFields(stReviewFields);
 		if (sMimeType.empty())
 		{
 			stReviewFields["source"] = sSource;
@@ -587,6 +659,13 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 	std::vector<DraftPass> vPasses;
 	std::vector<std::string> vConflicts;
 	std::string sDay = ReportDate::Today();
+	std::string sFiltered;
+	if (sMimeType.empty())
+	{
+		sFiltered = ModelPrivacy::FilterText(sSource);
+		RequestError::Check(!ReportText::Trim(sFiltered).empty(), 400, "去除身份信息后没有可识别的文本");
+	}
+	const auto& sModelSource = sMimeType.empty() ? sFiltered : sSource;
 	std::optional<OI::Coro::TaskResult<std::string>> stUpload;
 	for (int32_t iAttempt : {2, 3})
 	{
@@ -604,7 +683,7 @@ OI::Coro::TaskResult<OI::RpcData::ImportResult> ModelService::Import(uint64_t iM
 		vTasks.reserve(iCalls);
 		for (int32_t iCall = 0; iCall < iCalls; ++iCall)
 		{
-			vTasks.push_back(RequestModel(iMemberId, sDay, true, stRoute, sInstruction, sSource, sMimeType, vConflicts, pProgress, pFileId, pFileId ? &stUpload : nullptr));
+			vTasks.push_back(RequestModel(iMemberId, sDay, true, stRoute, sInstruction, sModelSource, sMimeType, vConflicts, pProgress, pFileId, pFileId ? &stUpload : nullptr));
 		}
 		auto vAnswers = co_await OI::Coro::WhenAll(std::move(vTasks));
 		if (pProgress)
@@ -674,17 +753,28 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::Summary(uint64_t 
 	Json::Value stFacts;
 	stFacts["dates"].append(vHistory[1].sDay);
 	stFacts["dates"].append(vHistory[0].sDay);
-	stFacts["comparison"] = IndicatorCatalog::ComparisonJson(vComparison);
-	for (auto& stRow : stFacts["comparison"])
+	auto& stComparison = stFacts["comparison"];
+	stComparison = Json::arrayValue;
+	for (const auto& stItem : vComparison)
 	{
-		for (const char* pReading : {"current", "previous"})
+		Json::Value stFact;
+		stFact["name"] = stItem.sName;
+		const auto fnReading = [](const OI::RpcData::ArchivedMetric& stMetric)
 		{
-			if (stRow[pReading].isObject())
+			Json::Value stReading;
+			if (!stMetric.sValue.empty())
 			{
-				stRow[pReading].removeMember("sourceId");
+				stReading["value"] = stMetric.sValue;
+				stReading["unit"] = stMetric.sUnit;
+				stReading["reference"] = stMetric.sReference;
 			}
-		}
+			return stReading;
+		};
+		stFact["current"] = fnReading(stItem.stCurrent);
+		stFact["previous"] = fnReading(stItem.stPrevious);
+		stComparison.append(std::move(stFact));
 	}
+	ModelPrivacy::FilterFields(stFacts);
 	OI::Http::Message stMessage;
 	RequestError::Check(stMessage.SetJson(stFacts) == OI_OK, 500, "摘要生成失败");
 	const auto sInstruction = PromptText(m_stPrompts.vSummary);
@@ -693,10 +783,11 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::Summary(uint64_t 
 	stEntry.sThroughDay = vHistory[0].sDay;
 	stEntry.sContextDay = vHistory[1].sDay;
 	stEntry.sScope = "comparison";
-	co_return co_await CachedAnalysis(iMemberId, stRoute, sInstruction, stMessage.sBody, std::move(stEntry), eMode);
+	std::map<uint64_t, uint32_t> mInputs{{vHistory[0].iId, vHistory[0].iRevision}, {vHistory[1].iId, vHistory[1].iRevision}};
+	co_return co_await CachedAnalysis(iMemberId, stRoute, sInstruction, stMessage.sBody, std::move(stEntry), std::move(mInputs), eMode);
 }
 
-OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts, OI::RpcData::AnalysisEntry stEntry, AnalysisMode eMode, std::string sSelectionKey, std::shared_ptr<RecognitionProgress> pProgress)
+OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts, OI::RpcData::AnalysisEntry stEntry, std::map<uint64_t, uint32_t> mInputs, AnalysisMode eMode, std::string sSelectionKey, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	auto& stManager = ArchiveMgr::Instance();
 	stEntry.sProvider = stRoute.sProvider;
@@ -720,7 +811,7 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(ui
 	}
 	stEntry.sFingerprint = eMode == AnalysisMode::Regenerate ? AuthService::RandomHex(32) : sInputFingerprint;
 	const auto sSummary = co_await RequestModel(iMemberId, sDay, false, stRoute, sInstruction, sFacts, {}, {}, pProgress);
-	co_await stManager.SaveSummary(iMemberId, sInputFingerprint, stEntry, sSummary, stResult);
+	co_await stManager.SaveSummary(iMemberId, sInputFingerprint, mInputs, stEntry, sSummary, stResult);
 	co_return stResult;
 }
 
@@ -737,6 +828,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberI
 			return stReport.sDay <= stSelection.sThroughDay;
 		});
 		RequestError::Check(itSelected != vHistory.end(), 400, "截止日期前没有体检报告");
+		std::map<uint64_t, uint32_t> mInputs;
 		OI::RpcData::MetricTrendFacts stFacts;
 		for (auto itReport = vHistory.rbegin(); itReport != vHistory.rend(); ++itReport)
 		{
@@ -748,6 +840,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberI
 			{
 				if (!stMetric.sValue.empty() && stMetric.sCode == stSelection.sCode && (itReport->sSex == itSelected->sSex || IndicatorCatalog::Instance().CommonMetric(stMetric)))
 				{
+					mInputs.emplace(itReport->iId, itReport->iRevision);
 					stFacts.sName = stMetric.sName;
 					auto& stPoint = stFacts.vObservations.emplace_back();
 					stPoint.sDay = itReport->sDay;
@@ -832,12 +925,14 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberI
 				if (!stRows.empty())
 				{
 					sContextDays += sContextDays.empty() ? stReport.sDay : "、" + stReport.sDay;
+					mInputs.emplace(stReport.iId, stReport.iRevision);
 					stReports.append(std::move(stContext));
 				}
 			}
 			RequestError::Check(!stReports.empty() && (vDays.empty() || vDays.size() == stReports.size()) && vFoundFiles == vFiles, 400, "所选范围没有可发送的记录");
 		}
 		OI::Http::Message stMessage;
+		ModelPrivacy::FilterFields(stPayload);
 		RequestError::Check(stMessage.SetJson(stPayload) == OI_OK, 413, "趋势数据过大，请缩小分析范围");
 		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, bTls, bHistoryOnly);
 		OI::RpcData::AnalysisEntry stEntry;
@@ -853,7 +948,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberI
 		stIdentity.vSourceIds.assign(vFiles.begin(), vFiles.end());
 		OI::Http::Message stIdentityJson;
 		RequestError::Check(stIdentityJson.SetJson(stIdentity) == OI_OK, 400, "趋势分析范围无效");
-		stResult = co_await CachedAnalysis(iMemberId, stRoute, sInstruction, stMessage.sBody, std::move(stEntry), GetAnalysisMode(bHistoryOnly, stSelection.bRegenerate), std::move(stIdentityJson.sBody), pProgress);
+		stResult = co_await CachedAnalysis(iMemberId, stRoute, sInstruction, stMessage.sBody, std::move(stEntry), std::move(mInputs), GetAnalysisMode(bHistoryOnly, stSelection.bRegenerate), std::move(stIdentityJson.sBody), pProgress);
 		co_return ServiceStatus{};
 	}
 	catch (const std::exception& stError)
@@ -892,7 +987,11 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::SuggestStandard(uint64_t iActo
 		}
 		stFacts.vStandards = std::move(stCatalog.vStandards);
 		OI::Http::Message stMessage;
-		RequestError::Check(stMessage.SetJson(stFacts) == OI_OK, 503, "标准目录过大，无法发送给模型");
+		Json::Value stOutbound;
+		stFacts.ToJson(stOutbound);
+		ModelPrivacy::FilterFields(stOutbound);
+		RequestError::Check(!stOutbound["keyword"].asString().empty(), 400, "关键词含身份信息，请只填写检查名称");
+		RequestError::Check(stMessage.SetJson(stOutbound) == OI_OK, 503, "标准目录过大，无法发送给模型");
 		ModelSlot stSlot(m_stModelInUse);
 		auto sAnswer = co_await RequestModel(iActorId, ReportDate::Today(), false, stRoute, sPrompt, stMessage.sBody);
 		RequestError::Check(sAnswer.size() <= 8192, 422, "模型标签建议过长");

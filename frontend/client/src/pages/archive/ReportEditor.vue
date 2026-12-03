@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { useIntakePreview, readingLabel } from "../../services/intake-preview.js"
+import { computed, onMounted, ref } from 'vue'
 import { request } from '../../services/session.js'
 import { sexOptions, sexLabel } from './report-model.js'
 
@@ -31,6 +32,11 @@ const day = ref(initial?.day || today)
 const sex = ref(initial?.sex || 'unknown')
 const sexIndex = computed(() => Math.max(0, sexOptions.findIndex(option => option.value === sex.value)))
 const metrics = ref(initial?.metrics?.length ? initial.metrics.map(editableMetric) : [editableMetric()])
+const { result: intakePreview, error: previewError, loading: previewLoading, preview } = useIntakePreview(day, sex, metrics,
+  data => request('/api/reports/preview', data, 'POST'))
+onMounted(() => {
+  if (props.draft) void preview()
+})
 const saving = ref(false)
 const busy = computed(() => saving.value || props.removing)
 const error = ref('')
@@ -88,6 +94,20 @@ async function save() {
         </picker>
       </view>
     </view>
+    <view v-if="!report">
+      <button class="client-quiet" :disabled="busy || previewLoading" @click="preview">预览同日补录</button>
+      <view v-if="previewError">{{ previewError }}</view>
+      <view v-if="intakePreview">
+        新增 {{ intakePreview.added }} 项 · 补全 {{ intakePreview.updated }} 项 · 重复 {{ intakePreview.ignored }} 项 · 待核对 {{ intakePreview.conflicts.length }} 项
+        <view v-for="(item, index) in intakePreview.conflicts" :key="index" class="intake-conflict">
+          <view>{{ item.reason }}</view>
+          <view class="intake-readings">
+            <view class="intake-reading">已有：{{ readingLabel(item.saved) }}</view>
+            <view class="intake-reading">本次：{{ readingLabel(item.incoming) }}</view>
+          </view>
+        </view>
+      </view>
+    </view>
     <view v-for="(metric, index) in metrics" :key="metric.key" class="metric-block">
       <view class="block-head">
         <text class="block-title">指标 {{ index + 1 }}</text>
@@ -112,6 +132,9 @@ async function save() {
 </template>
 
 <style scoped>
+.intake-conflict { margin: 10px 0; padding: 10px 12px; border-left: 3px solid #ad602e; background: #fcf7f1; }
+.intake-readings { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 6px; }
+.intake-reading { flex: 1 1 140px; overflow-wrap: anywhere; }
 .form-card { padding: clamp(18px, 4vw, 40px); background: #fff; border: 1px solid #d4dfda; }
 .form-title { margin: 18px 0 22px; color: #172925; font-size: 28px; font-weight: 700; }
 .form-row, .fields, .form-actions, .block-head { display: flex; flex-wrap: wrap; gap: 12px; }

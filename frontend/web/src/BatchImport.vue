@@ -86,7 +86,7 @@ onBeforeUnmount(() => { active = false; rows.forEach(row => row.controller?.abor
     <p v-if="selectionError" role="alert">{{ selectionError }}</p>
     <template v-if="providers.length">
       <label>识别模型<select v-model="selectedProvider" :disabled="started" @change="agreed = false"><option v-for="name in providers" :key="name" :value="name">{{ providerLabel(name) }}</option></select></label>
-      <label><input v-model="agreed" type="checkbox" :disabled="started" />同意将所选文件发送给 {{ providerLabel(selectedProvider) }}</label>
+      <label><input v-model="agreed" type="checkbox" :disabled="started" />文件可能包含姓名等个人信息。同意将所选文件发送给 {{ providerLabel(selectedProvider) }}</label>
     </template>
     <p v-else role="status">当前可在本机查看原件。配置支持文件的模型线路后即可识别。</p>
     <button type="button" :disabled="!providers.length || !agreed || !rows.some(row => row.state === 'ready')" @click="start">开始批量识别</button>

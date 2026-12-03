@@ -273,12 +273,19 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::Erase(uint64_t iMemberId, uint64
 		RequestError::Check(iRevision > 0, 400, "缺少报告版本");
 		OI::Db::Batch stBatch;
 		SourceStore::LockMember(stBatch, iMemberId);
+		// Older entries lack exact inputs. Comparisons have two explicit dates;
+		// a legacy trend can only contain observations up to its cutoff.
+		stBatch.Add("DELETE h,s,a FROM reports r JOIN analysis_history h ON h.member=r.member "
+		            "LEFT JOIN analysis_inputs d ON d.member=h.member AND d.fingerprint=h.fingerprint "
+		            "LEFT JOIN summaries s ON s.member=h.member AND s.fingerprint=h.fingerprint "
+		            "LEFT JOIN analysis_heads a ON a.member=h.member AND a.version_fingerprint=h.fingerprint "
+		            "WHERE r.member=? AND r.id=? AND (d.report_id=r.id OR (d.report_id IS NULL AND "
+		            "((h.scope='comparison' AND r.day IN (h.context_day,h.through_day)) OR (h.scope<>'comparison' AND r.day<=h.through_day))))",
+		    {iMemberId, iReportId});
+		stBatch.Add("DELETE d FROM analysis_inputs d LEFT JOIN analysis_history h ON h.member=d.member AND h.fingerprint=d.fingerprint WHERE d.member=? AND h.id IS NULL", {iMemberId});
 		stBatch.AddExpectAffected(1, "DELETE FROM reports WHERE member=? AND id=? AND revision=?", {OI::Db::Parameter(iMemberId), OI::Db::Parameter(iReportId), OI::Db::Parameter(iRevision)});
 		stBatch.Add("DELETE FROM report_metrics WHERE report_id=?", {OI::Db::Parameter(iReportId)});
 		SourceStore::RemoveUnreferenced(stBatch, iMemberId);
-		stBatch.Add("DELETE FROM analysis_heads WHERE member=?", {OI::Db::Parameter(iMemberId)});
-		stBatch.Add("DELETE FROM analysis_history WHERE member=?", {OI::Db::Parameter(iMemberId)});
-		stBatch.Add("DELETE FROM summaries WHERE member=?", {OI::Db::Parameter(iMemberId)});
 		co_await Transaction(std::move(stBatch));
 		stResult.bDeleted = true;
 		co_return ServiceStatus{};
@@ -352,7 +359,7 @@ OI::Coro::Task ArchiveMgr::LoadSummary(uint64_t iMemberId, const std::string& sI
 	}
 }
 
-OI::Coro::Task ArchiveMgr::SaveSummary(uint64_t iMemberId, const std::string& sInputFingerprint, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary, OI::RpcData::SummaryResult& stResult)
+OI::Coro::Task ArchiveMgr::SaveSummary(uint64_t iMemberId, const std::string& sInputFingerprint, const std::map<uint64_t, uint32_t>& mInputs, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary, OI::RpcData::SummaryResult& stResult)
 {
 	using OI::Db::Parameter;
 	OI::Db::Batch stBatch;
@@ -374,6 +381,12 @@ OI::Coro::Task ArchiveMgr::SaveSummary(uint64_t iMemberId, const std::string& sI
 		vHeadParameters.emplace_back(stEntry.sFingerprint);
 	}
 	stBatch.Add(std::move(sHeadSql), std::move(vHeadParameters));
+	stBatch.Add("DELETE FROM analysis_inputs WHERE member=? AND fingerprint=?", {iMemberId, stEntry.sFingerprint});
+	for (const auto& [iReportId, iRevision] : mInputs)
+	{
+		stBatch.AddExpectAffected(1, "INSERT INTO analysis_inputs(member,fingerprint,report_id,revision) SELECT member,?,id,revision FROM reports WHERE member=? AND id=? AND revision=?",
+		    {stEntry.sFingerprint, iMemberId, iReportId, iRevision});
+	}
 	auto stQuery = LatestAnalysisQuery(iMemberId, sInputFingerprint, true);
 	stBatch.Add(std::move(stQuery.sSql), std::move(stQuery.vParameters));
 	std::vector<OI::Db::Result> vResults;
@@ -428,6 +441,7 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::DeleteAnalysis(uint64_t iMemberI
 	{
 		OI::Db::Batch stBatch;
 		SourceStore::LockMember(stBatch, iMemberId);
+		stBatch.Add("DELETE d FROM analysis_inputs d JOIN analysis_history h ON h.member=d.member AND h.fingerprint=d.fingerprint WHERE h.member=? AND h.id=?", {iMemberId, iHistoryId});
 		stBatch.Add("DELETE a FROM analysis_heads a JOIN analysis_history h ON h.member=a.member AND h.fingerprint=a.version_fingerprint WHERE h.member=? AND h.id=?", {iMemberId, iHistoryId});
 		stBatch.Add("DELETE s FROM summaries s JOIN analysis_history h ON h.member=s.member AND h.fingerprint=s.fingerprint WHERE h.member=? AND h.id=?", {iMemberId, iHistoryId});
 		OI::RpcData::AnalysisEntry stEntry;

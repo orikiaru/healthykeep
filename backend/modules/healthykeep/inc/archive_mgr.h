@@ -12,11 +12,13 @@
 #include "oi_mysql.h"
 #include "oi_db_table.h"
 #include "oi_rpcdata_savereportresult.h"
+#include "oi_rpcdata_intakepreview.h"
 #include "oi_rpcdata_deletereportresult.h"
 #include "oi_http_message.h"
 #include "oi_rpcdata_reportwrite.h"
 #include "oi_rpcdata_archivedreport.h"
 #include <array>
+#include <map>
 #include <memory>
 
 class ArchiveMgr
@@ -33,12 +35,13 @@ class ArchiveMgr
 	OI::Coro::TaskResult<std::vector<OI::RpcData::ArchivedReport>> History(uint64_t iMemberId);
 	OI::Coro::TaskResult<ServiceStatus> GetArchive(uint64_t iMemberId, OI::RpcData::ArchiveResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> GetReport(uint64_t iMemberId, uint64_t iReportId, OI::RpcData::ReportResult& stResult);
+	OI::Coro::TaskResult<ServiceStatus> Preview(uint64_t iMemberId, const OI::RpcData::ReportWrite& stReport, OI::RpcData::IntakePreview& stResult);
 	OI::Coro::TaskResult<ServiceStatus> Save(uint64_t iMemberId, uint64_t iReportId, const OI::RpcData::ReportWrite& stReport, OI::RpcData::SaveReportResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> Erase(uint64_t iMemberId, uint64_t iReportId, uint32_t iRevision, OI::RpcData::DeleteReportResult& stResult);
 	OI::Coro::TaskResult<int32_t> ReserveModel(uint64_t iMemberId, std::string sDay, bool bImporting, std::string sProvider);
 	OI::Coro::TaskResult<int32_t> RefundModel(uint64_t iMemberId, std::string sDay, bool bImporting, std::string sProvider);
 	OI::Coro::Task LoadSummary(uint64_t iMemberId, const std::string& sInputFingerprint, OI::RpcData::SummaryResult& stResult, bool bIncludeBody, std::string sLegacyFingerprint = {}, const std::string& sThroughDay = {}, const std::string& sScope = {});
-	OI::Coro::Task SaveSummary(uint64_t iMemberId, const std::string& sInputFingerprint, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary, OI::RpcData::SummaryResult& stResult);
+	OI::Coro::Task SaveSummary(uint64_t iMemberId, const std::string& sInputFingerprint, const std::map<uint64_t, uint32_t>& mInputs, const OI::RpcData::AnalysisEntry& stEntry, const std::string& sSummary, OI::RpcData::SummaryResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> ListAnalyses(uint64_t iMemberId, uint64_t iBefore, OI::RpcData::AnalysisList& stResult);
 	OI::Coro::TaskResult<ServiceStatus> ReadAnalysis(uint64_t iMemberId, uint64_t iId, OI::RpcData::SummaryResult& stResult);
 	OI::Coro::TaskResult<ServiceStatus> DeleteAnalysis(uint64_t iMemberId, uint64_t iHistoryId, OI::RpcData::DeleteAnalysisResult& stResult);

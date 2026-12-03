@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 #include "app.h"
 #include "oi_rpcdata_analysisentry.h"
 #include "recognition_stream.h"
@@ -63,7 +64,7 @@ class ModelService
 	};
 	static AnalysisMode GetAnalysisMode(bool bHistoryOnly, bool bRegenerate);
 	static OI::Coro::TaskResult<OI::RpcData::SummaryResult> Summary(uint64_t iMemberId, const ModelRoute& stRoute, AnalysisMode eMode);
-	static OI::Coro::TaskResult<OI::RpcData::SummaryResult> CachedAnalysis(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts, OI::RpcData::AnalysisEntry stEntry, AnalysisMode eMode, std::string sSelectionKey = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
+	static OI::Coro::TaskResult<OI::RpcData::SummaryResult> CachedAnalysis(uint64_t iMemberId, const ModelRoute& stRoute, const std::string& sInstruction, const std::string& sFacts, OI::RpcData::AnalysisEntry stEntry, std::map<uint64_t, uint32_t> mInputs, AnalysisMode eMode, std::string sSelectionKey = {}, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static std::atomic_flag m_stModelInUse;
 	static OI::RpcData::ModelPromptConfig m_stPrompts;
 	static std::string PromptText(const std::vector<std::string>& vLines);

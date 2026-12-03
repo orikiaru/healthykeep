@@ -193,6 +193,18 @@ rpcdata ReportResult json {
     2 [json rows] vector<MetricComparison> vRows;
     3 [json sex] string sSex;
 }
+rpcdata IntakeConflict json {
+    0 [json name] string sName;
+    1 [json saved] ReportMetric stSaved;
+    2 [json incoming] ReportMetric stIncoming;
+    3 [json reason] string sReason;
+}
+rpcdata IntakePreview json {
+    0 [json added] uint32_t iAdded;
+    1 [json updated] uint32_t iUpdated;
+    2 [json ignored] uint32_t iIgnored;
+    3 [json conflicts] vector<IntakeConflict> vConflicts;
+}
 rpcdata SaveReportResult json {
     0 [json saved] bool bSaved;
     1 [json added] uint32_t iAdded;
