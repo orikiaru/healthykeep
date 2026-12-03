@@ -50,7 +50,7 @@ test('默认入口使用共享页面，指标分析须同意，历史详情按�
   const server = await preview({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } })
   const origin = 'http://127.0.0.1:' + server.httpServer.address().port
   const browser = await require('playwright').chromium.launch({ channel: process.env.HK_BROWSER_CHANNEL || undefined })
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 390, height: 844 } })
   const reports = [
     { id: 17, day: '2024-05-02', revision: 4, visibilityVersion: 8, sex: 'unknown', sources: [], metrics: [metric('5')] },
     { id: 16, day: '2024-05-01', revision: 1, sex: 'unknown', sources: [], metrics: [metric('3')] },
