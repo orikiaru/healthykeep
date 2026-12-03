@@ -2,9 +2,14 @@
 
 HealthyKeep 提供家庭成员的体检档案。网页默认入口、微信小程序和 App 使用同一个 Vue 3 uni-app 客户端，业务后端使用 C++、openidea 和 MySQL 8。服务只在 Linux 部署和回归。运行接口回归、浏览器测试和发布后只读检查，请参阅[业务回归手册](docs/testing.md)。既往验证记录见[交接记录](todo.md)。
 
+## Ubuntu Server 24.04 从零部署
+
+1. 按[后端安装手册](docs/ubuntu-24.04-backend.md)编译单线程服务，初始化 MySQL、Redis 和首位管理员，在本机确认匿名档案返回 401。
+2. 按[前端编译部署手册](docs/ubuntu-24.04-frontend.md)构建共享 H5 和桌面工具，先做回环 HTTPS 冒烟，再按上线计划切换 nginx。微信和 App 的编译、发布边界与回滚步骤也在该手册中。
+
 ## 构建与数据库初始化
 
-在 Linux 仓库根目录执行以下命令。准备 CMake 3.20+、C++20 编译器、Python、MySQL 8、Redis、PATH 中的 `qpdf` 和 `prlimit` 及 openidea 构建所需依赖。
+在 Linux 仓库根目录执行以下命令。准备 CMake 3.20+、C++20 编译器、Python、MySQL 8、Redis 及 openidea 构建所需依赖。常规 PDF 由前端拆页。完整部署还需安装 PDF 录入兜底工具 `qpdf` 和 `/usr/bin/prlimit`，用途见[后端安装手册](docs/ubuntu-24.04-backend.md)。
 
 ```sh
 cmake -S . -B build/service -DCMAKE_BUILD_TYPE=Release
