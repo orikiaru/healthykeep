@@ -8,6 +8,7 @@
     { "path": "pages/history/index", "style": { "navigationBarTitleText": "历史分析记录" } },
     { "path": "pages/accounts/index", "style": { "navigationBarTitleText": "账号审核" } },
     { "path": "pages/keys/index", "style": { "navigationBarTitleText": "个人模型密钥" } },
+    { "path": "pages/routes/index", "style": { "navigationBarTitleText": "模型线路" } },
     { "path": "pages/standards/index", "style": { "navigationBarTitleText": "指标标准库" } }
   ],
   "globalStyle": {

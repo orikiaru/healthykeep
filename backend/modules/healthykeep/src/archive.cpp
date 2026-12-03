@@ -2,6 +2,7 @@
 #include "app.h"
 #include "indicators.h"
 #include "model_service.h"
+#include "model_routes.h"
 #include "source_store.h"
 #include "oi_json.h"
 #include "oi_http_json.h"
@@ -33,7 +34,8 @@ void ArchiveMgr::Init()
 	stConfig.iPort = std::stoul(ServiceSettings::Environment("HEALTHYKEEP_MYSQL_PORT", "3306"));
 	stConfig.sDatabase = ServiceSettings::Environment("HEALTHYKEEP_MYSQL_DATABASE", "healthykeep");
 	stConfig.sUser = ServiceSettings::Environment("HEALTHYKEEP_MYSQL_USER");
-	stConfig.sPassword = ServiceSettings::Environment("HEALTHYKEEP_MYSQL_PASSWORD");
+	std::string sPassword = ServiceSettings::Environment("HEALTHYKEEP_MYSQL_PASSWORD");
+	KeepDatabasePassword(sPassword, stConfig);
 	stConfig.sTlsCaFile = ServiceSettings::Environment("HEALTHYKEEP_MYSQL_CA");
 	RequestError::Check(!stConfig.sUser.empty(), 500, "请配置 HEALTHYKEEP_MYSQL_USER");
 	m_pClient = std::make_unique<OI::Db::Client>(OI::Mysql::MakeDriver(std::move(stConfig)), 4);
@@ -155,6 +157,7 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetArchive(uint64_t iMemberId, O
 {
 	try
 	{
+		co_await ModelRoutes::EnsureLoaded();
 		stResult.iImportConcurrency = ModelService::MaxConcurrentImports;
 		std::vector<OI::Db::Parameter> vParameters{OI::Db::Parameter(iMemberId)};
 		auto stIdentity = co_await Query("SELECT m.id,m.name,a.status,a.is_admin FROM members m JOIN accounts a ON a.member_id=m.id WHERE m.id=? AND a.status IN ('service_only','approved')", std::move(vParameters));
@@ -193,11 +196,26 @@ OI::Coro::TaskResult<ServiceStatus> ArchiveMgr::GetArchive(uint64_t iMemberId, O
 		stResult.vDocumentProviders.clear();
 		for (const auto& sProvider : stResult.vKeyProviders)
 		{
+			OI::RpcData::ManagedModelRoute stDefinition;
+			if (!ModelRoutes::Find(sProvider, stDefinition) || !stDefinition.bEnabled)
+			{
+				continue;
+			}
 			const bool bPersonal = vPersonal.contains(sProvider);
 			if (bPersonal || (vGateway.contains(sProvider) && std::find(vPlatform.begin(), vPlatform.end(), sProvider) != vPlatform.end()))
 			{
 				stResult.vProviders.push_back(sProvider);
-				if (ModelService::SupportsDocuments(sProvider, bPersonal))
+				const bool bImages = ModelService::SupportsImages(sProvider, bPersonal);
+				const bool bPdf = ModelService::SupportsPdf(sProvider, bPersonal);
+				if (bImages)
+				{
+					stResult.vImageProviders.push_back(sProvider);
+				}
+				if (bPdf)
+				{
+					stResult.vPdfProviders.push_back(sProvider);
+				}
+				if (bImages && bPdf)
 				{
 					stResult.vDocumentProviders.push_back(sProvider);
 				}

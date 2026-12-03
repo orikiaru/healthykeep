@@ -382,9 +382,15 @@ async function verifyReportSources(owner, other, manager) {
   assert.deepEqual(merged.metrics.map(m => m.sourceId).sort(),[matchedPdf.sourceId,repeated.sourceId].sort());
   assert.equal((await fileApi(owner,'GET','?id='+repeated.sourceId+'&page=1')).status,200);
   const scopeName = '女项' + testId;
-  const standard = {group: '隔离测试', name:scopeName, policy:'numeric', units:['kg'], sexScope:'female'};
+  const standard = {group: '隔离测试', name:scopeName, policy:'numeric', units:['kg'], sexScope:'female', isPrivate:true};
   const catalog = await api(manager, 'POST', 'admin/standards', standard);
   const scopeCode = catalog.standards.find(row => row.name === scopeName).code;
+  const privacy = async () => (await api(owner,'GET','standards?sex=female')).standards.find(row => row.code === scopeCode).isPrivate;
+  assert.equal(await privacy(),true);
+  await api(owner,'POST','admin/standards',{code:scopeCode,isPrivate:false},403);
+  await api(manager,'POST','admin/standards',{code:scopeCode,isPrivate:'false'},400);
+  await api(manager,'POST','admin/standards',{code:scopeCode,keywords:['模拟私项别名']});
+  assert.equal(await privacy(),true);
   const names = async path => (await api(owner, 'GET', path)).standards.map(row => row.name);
   assert.ok(!(await names('standards')).includes(scopeName));
   assert.ok(!(await names('standards?sex=male')).includes(scopeName));
@@ -433,9 +439,14 @@ async function verifyReportSources(owner, other, manager) {
   assert.deepEqual(saved.metrics.map(row=>row.name),input.metrics.map(row=>row.name));
   assert.equal(saved.metrics.find(row=>row.name===scopeName).sourceId,file.sourceId);
   assert.equal(saved.metrics.find(row=>row.name===scopeName).sexRestricted,true);
+  assert.equal(saved.metrics.find(row=>row.name===scopeName).isPrivate,true);
   assert.equal(saved.metrics.find(row=>row.name==='体重').sexRestricted,false);
   const femaleView = await api(owner,'GET','report?id='+saved.id);
   assert.equal(femaleView.sex,'female');
+  assert.equal(femaleView.rows.find(row=>row.name===scopeName).isPrivate,true);
+  await api(manager,'POST','admin/standards',{code:scopeCode,isPrivate:false});
+  assert.equal(await privacy(),false);
+  assert.equal((await api(owner,'GET','report?id='+saved.id)).rows.find(row=>row.name===scopeName).isPrivate,false);
   assert.ok(!femaleView.rows.some(row=>row.name===maleStandard.name));
   assert.equal(femaleView.rows.find(row=>row.name==='体重').delta,'+1');
   await changeSex('male');
@@ -716,9 +727,10 @@ const relay=https.createServer({key:readFileSync(process.env.TEST_TLS_KEY),cert:
     assert.ok(facts.standards.every(row => ['all','female'].includes(row.sexScope)));
     assert.ok(facts.standards.find(row => row.code === current.metrics[0].code));
     assert.equal(facts.unit,'kg');
-    assert.equal(facts.keyword,fitKeyword);
     suggestionCalls++;
-    const suggestion = {code:current.metrics[0].code,group:'模型返回的分组',name:'模型返回的名称',keyword:fitKeyword,sexScope:'female'};
+    const suggestion = {code:facts.keyword === fitKeyword ? current.metrics[0].code : '',group:'合成分组',name:'合成标签',keyword:facts.keyword,sexScope:'female',isPrivate:true};
+    if (facts.keyword === '合成缺少标记') delete suggestion.isPrivate;
+    if (facts.keyword === '合成错误类型') suggestion.isPrivate = 'true';
     res.setHeader('Content-Type','application/json');
     res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(suggestion)}}]}));
     return;
@@ -963,8 +975,14 @@ try {
   await api(manager,'POST','standards/suggest',{...suggestionRequest,consent:false},400);
   assert.equal(suggestionCalls,0);
   const suggestion = await api(manager,'POST','standards/suggest',suggestionRequest);
-  assert.deepEqual(suggestion,{code:standard.code,group:standard.group,name:standard.name,keyword:fitKeyword,sexScope:'all'});
+  assert.deepEqual(suggestion,{code:standard.code,group:standard.group,name:standard.name,keyword:fitKeyword,sexScope:'all',isPrivate:false});
   assert.equal(suggestionCalls,1);
+  for (const name of ['合成缺少标记','合成错误类型']) {
+    await api(manager,'POST','standards/suggest',{...suggestionRequest,name},422);
+  }
+  const proposed = await api(manager,'POST','standards/suggest',{...suggestionRequest,name:'合成待核私项'});
+  assert.equal(proposed.code,'');
+  assert.equal(proposed.isPrivate,true);
   const beforeAdoption = await api(bob,'GET','standards');
   assert.ok(!beforeAdoption.standards.find(row=>row.code===standard.code).keywords.includes(fitKeyword));
   await api(bob,'POST','reports',{day:'2023-01-01',metrics:[{...metric('59'),name:fitKeyword}]});

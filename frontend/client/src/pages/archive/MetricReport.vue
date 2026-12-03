@@ -13,12 +13,19 @@ const props = defineProps({
 })
 const emit = defineEmits(['retry', 'trend', 'preview'])
 const expanded = ref(false)
+const showPrivate = ref(false)
+defineExpose({ resetPrivate: () => { showPrivate.value = false } })
 const reportOriginals = computed(() => originalFiles(props.selectedReport?.sources))
 function previewMetric(metric) {
   const source = props.sourcesById[metric.sourceId]
   if (source) emit('preview', {...source, sourcePage: source.mimeType === 'application/pdf' ? metric.sourcePage : 0})
 }
-const sections = computed(() => groupComparisons(props.detail?.rows))
+const rawMetrics = computed(() => props.selectedReport?.metrics || [])
+const hasPrivate = computed(() => props.detail ? (props.detail.rows || []).some(row => row.isPrivate) : rawMetrics.value.some(metric => metric.isPrivate))
+const sections = computed(() => {
+  const rows = props.detail?.rows || []
+  return [...groupComparisons(rows.filter(row => !row.isPrivate)), ...(showPrivate.value ? groupComparisons(rows.filter(row => row.isPrivate)).map(section => ({...section, private: true})) : [])]
+})
 </script>
 
 <template>
@@ -42,22 +49,23 @@ const sections = computed(() => groupComparisons(props.detail?.rows))
       </template>
     </view>
     <view v-if="!selectedReport">还没有体检记录。</view>
-    <template v-else-if="!detail">
+    <button v-if="hasPrivate" class="client-quiet" :aria-expanded="showPrivate" @click="showPrivate = !showPrivate">{{ showPrivate ? '收起隐私标签' : '展开隐私标签' }}</button>
+    <template v-if="selectedReport && !detail">
       <view v-if="detailError" class="retry">
         <text>{{ detailError }}</text>
         <button class="client-quiet" @click="$emit('retry')">重试</button>
       </view>
       <text v-else>正在读取对比结果…</text>
       <view v-if="selectedReport.metrics && selectedReport.metrics.length" class="raw-list">
-        <view class="metric-row" v-for="(metric, index) in selectedReport.metrics" :key="index">
+        <view class="metric-row" v-for="(metric, index) in rawMetrics.filter(item => showPrivate || !item.isPrivate)" :key="index">
           <text class="metric-cell first-cell">{{ metric.name }}</text>
           <text class="metric-cell">{{ formatMetric(metric) }}</text>
           <text class="metric-cell">{{ metric.reference || '—' }}</text>
         </view>
       </view>
     </template>
-    <view v-for="section in sections" :key="section.name" class="report-section">
-      <view class="section-title">【{{ section.name }}】</view>
+    <view v-for="section in sections" :key="(section.private ? 'private-' : 'public-') + section.name" class="report-section">
+      <view class="section-title">{{ section.private ? '隐私标签 · ' : '' }}【{{ section.name }}】</view>
       <scroll-view scroll-x class="table-scroll">
         <view class="metric-table">
           <view class="metric-row table-head">

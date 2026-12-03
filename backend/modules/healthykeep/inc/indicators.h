@@ -22,7 +22,7 @@ class IndicatorCatalog
 	void Init();
 	OI::Coro::Task Refresh();
 	OI::Coro::TaskResult<ServiceStatus> ListStandards(std::string sSex, OI::RpcData::StandardCatalogResult& stResult);
-	OI::Coro::TaskResult<ServiceStatus> SaveStandard(uint64_t iActorId, const OI::RpcData::StandardWrite& stWrite, OI::RpcData::StandardCatalogResult& stResult);
+	OI::Coro::TaskResult<ServiceStatus> SaveStandard(uint64_t iActorId, const OI::RpcData::StandardWrite& stWrite, bool bHasPrivacy, OI::RpcData::StandardCatalogResult& stResult);
 	static std::string ReportSex(const std::string& sSex);
 	static std::string SexScope(const std::string& sScope);
 	bool VisibleMetric(const OI::RpcData::ArchivedMetric& stMetric, const std::string& sSex) const;
@@ -46,7 +46,7 @@ class IndicatorCatalog
 	void BuildIndex();
 	static std::string CheckField(const std::string& sValue, size_t iLength, bool bAllowEmpty);
 	void FillStandards(const std::string& sSex, OI::RpcData::StandardCatalogResult& stResult) const;
-	OI::RpcData::MetricStandard PrepareWrite(const OI::RpcData::StandardWrite& stWrite) const;
+	OI::RpcData::MetricStandard PrepareWrite(const OI::RpcData::StandardWrite& stWrite, bool bHasPrivacy) const;
 	static OI::RpcData::ParsedReading ParseReading(const std::string& sValue);
 	static std::string ReadingOrderKey(const std::string& sValue);
 	static std::string ReferenceOrderKey(const std::string& sValue);

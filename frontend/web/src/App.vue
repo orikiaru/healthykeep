@@ -26,7 +26,8 @@ import IndicatorStandards from "./IndicatorStandards.vue";
 import SourceThumbnail from "./SourceThumbnail.vue";
 import SourceViewer from "./SourceViewer.vue";
 import { checkedSourceFile, createSourcePreviews, sourceFileTypes, storeReportSource } from "./report-source.js";
-import { isImagingPhoto, maxReportFiles } from "../../client/src/services/report-files-types.js";
+import { isImagingPhoto, maxReportFiles, documentRoutes, providersForFiles } from "../../client/src/services/report-files-types.js";
+import ModelRoutes from "./ModelRoutes.vue";
 const access = ref(""),
   username = ref(""),
   password = ref(""),
@@ -41,7 +42,7 @@ const access = ref(""),
   selected = ref(""),
   report = ref(null),
   providers = ref([]),
-  documentProviders = ref([]),
+  fileRoutes = ref(documentRoutes({})),
   keyProviders = ref([]),
   platformApproved = ref(true),
   status = ref(""),
@@ -64,7 +65,7 @@ const historyCount = ref(null), pendingCount = ref(null);
 const importConcurrency = ref(1);
 function setImportRoutes(archive) {
   providers.value = archive.providers || [];
-  documentProviders.value = archive.documentProviders || [];
+  fileRoutes.value = documentRoutes(archive);
   keyProviders.value = Array.isArray(archive.keyProviders) ? archive.keyProviders : [...new Set([...providers.value, "DeepSeek", "GPT"])];
   platformApproved.value = archive.platformApproved !== false;
   importConcurrency.value = Number.isSafeInteger(archive.importConcurrency) && archive.importConcurrency > 0 ? archive.importConcurrency : 1;
@@ -73,7 +74,7 @@ const memoryOptions = { account: "只记账号", both: "记住账号和密码", 
 const reportSources = ref([]), viewingSource = ref(null), removeTarget = ref(null);
 const removalDialog = ref(null), sourcePicker = ref(null);
 const accountMenu = ref(null), accountOrigin = ref("workspace");
-const accountPage = computed(() => ["password", "admin", "keys"].includes(view.value));
+const accountPage = computed(() => ["password", "admin", "keys", "routes"].includes(view.value));
 const accountFromStandards = computed(() => accountPage.value && accountOrigin.value === "standards");
 const accountReturnLabel = computed(() => accountOrigin.value === "standards" ? "返回指标标准库" : "返回档案");
 const keySources = ref({});
@@ -84,14 +85,16 @@ function providerLabel(name) {
   const label = name === "GPT" ? "ChatGPT" : name;
   return Object.hasOwn(keySources.value, name) ? label + " · " + keySources.value[name] : label;
 }
-watch(providers, async routes => {
+watch(providers, async (routes, previous, onCleanup) => {
   keySources.value = {};
   if (location.protocol !== "https:") return;
+  let current = true;
+  onCleanup(() => { current = false; });
   const token = access.value;
   await Promise.all(routes.map(async name => {
     try {
       const result = await api("/api/account/model-key?provider=" + encodeURIComponent(name));
-      if (access.value === token) setKeySource(name, result.configured);
+      if (current && access.value === token) setKeySource(name, result.configured);
     } catch {
       // Keep the route selectable when its status cannot be loaded.
     }
@@ -108,20 +111,33 @@ const removalCount = computed(() => {
   const hidden = removedSources.has(id) ? 0 : Math.max(0, (removalSource.value?.metricCount || 0) - previouslyVisible);
   return visible + hidden;
 });
-const importProviders = computed(() => fileKind.value === "imaging" ? documentProviders.value : providers.value);
+const compatibleFiles = computed(() => {
+  if (fileKind.value === "imaging") return !selectedFile.value || selectedFile.value.type.startsWith("image/") ? fileRoutes.value.images : [];
+  return providersForFiles(fileRoutes.value, selectedFile.value ? [selectedFile.value.type] : []);
+});
 const inputMode = ref("file");
-const acceptsFiles = computed(() => documentProviders.value.includes(provider.value));
-const sendFile = computed(() => acceptsFiles.value && (fileKind.value === "imaging" || inputMode.value === "file"));
+const sendFile = computed(() => fileKind.value === "imaging" ||
+  (inputMode.value === "file" && (selectedFile.value !== null || compatibleFiles.value.length > 0)));
+const importProviders = computed(() => sendFile.value ? compatibleFiles.value : providers.value);
+function selectInputMode(event) {
+  inputMode.value = event.target.value;
+  prepareFile(!sendFile.value);
+}
 async function refreshKeyRoute(name, configured, isGateway = false) {
   if (!isGateway) setKeySource(name, configured);
+  await refreshModelRoutes();
+}
+let routeRefresh = 0;
+async function refreshModelRoutes() {
+  const version = ++routeRefresh;
   const token = access.value;
   try {
     const archive = await api("/api/archive");
-    if (token === access.value) {
+    if (version === routeRefresh && token === access.value) {
       setImportRoutes(archive);
     }
   } catch (failure) {
-    if (token === access.value) status.value = failure.message;
+    if (version === routeRefresh && token === access.value) status.value = failure.message;
   }
 }
 watch(importProviders, routes => {
@@ -175,7 +191,7 @@ let navigatingBack = false;
 let returningHome = false;
 const childView = () =>
   Boolean(viewingSource.value) ||
-  ["editor", "import", "admin", "password", "keys", "standards", "analysis-history", "pending-imports"].includes(view.value) ||
+  ["editor", "import", "admin", "password", "keys", "routes", "standards", "analysis-history", "pending-imports"].includes(view.value) ||
   (view.value === "login" && authMode.value === "register");
 watch(
   childView,
@@ -282,7 +298,13 @@ const fields = [
   ["unit", "单位", "如：kg"],
   ["reference", "报告参考值", "按报告填写"],
 ];
-const groups = computed(() => groupComparisons(report.value?.rows));
+const showPrivate = ref(false);
+watch([() => selectedReport.value?.id, member, view], () => { showPrivate.value = false; });
+const reportHasPrivate = computed(() => report.value ? (report.value.rows || []).some(row => row.isPrivate) : (selectedReport.value?.metrics || []).some(row => row.isPrivate));
+const groups = computed(() => {
+  const rows = report.value?.rows || [];
+  return [...groupComparisons(rows.filter(row => !row.isPrivate)), ...(showPrivate.value ? groupComparisons(rows.filter(row => row.isPrivate)).map(section => ({...section, private:true})) : [])];
+});
 const today = () => {
   const d = new Date();
   return [
@@ -375,7 +397,7 @@ function clearSession() {
   selected.value = "";
   report.value = null;
   providers.value = [];
-  documentProviders.value = [];
+  fileRoutes.value = documentRoutes({});
   keyProviders.value = [];
   platformApproved.value = true;
   provider.value = "";
@@ -399,7 +421,7 @@ async function restoreSession() {
     isAdmin.value = archive.admin === true;
     reports.value = archive.reports;
     setImportRoutes(archive);
-    provider.value = documentProviders.value[0] || providers.value[0] || "";
+    provider.value = importProviders.value[0] || "";
     selected.value = String(archive.reports[0]?.id || "");
     password.value = "";
     view.value = "workspace";
@@ -443,7 +465,7 @@ async function login() {
     isAdmin.value = a.admin === true;
     reports.value = a.reports;
     setImportRoutes(a);
-    provider.value = documentProviders.value[0] || providers.value[0] || "";
+    provider.value = importProviders.value[0] || "";
     selected.value = String(a.reports[0]?.id || "");
     const warning = await saveRemembered(
       rememberMode.value,
@@ -503,6 +525,7 @@ async function changePassword() {
   }
 }
 async function openAccountPage(page) {
+  if ((page === "routes" || page === "admin") && !isAdmin.value) return;
   accountOrigin.value = view.value;
   closeAccountMenu();
   ++generation;
@@ -1115,6 +1138,10 @@ function printReport() {
         {{ authMode === "login" ? "注册账号" : "返回登录" }}
       </button>
     </form>
+    <section v-if="view === 'routes' && isAdmin">
+      <button type="button" class="quiet back" @click="leaveAccountPage">← {{ accountReturnLabel }}</button>
+      <ModelRoutes :api="api" @change="refreshModelRoutes" />
+    </section>
     <section v-if="view === 'keys'">
       <button type="button" class="quiet back" @click="leaveAccountPage">← {{ accountReturnLabel }}</button>
       <ModelKeys :providers="keyProviders" :admin="isAdmin" :platform-approved="platformApproved" :api="api" @change="refreshKeyRoute" />
@@ -1208,13 +1235,14 @@ function printReport() {
           <a v-if="!Capacitor.isNativePlatform()" class="quiet" href="/mobile/">返回体检档案</a>
           <button type="button" class="quiet" :disabled="busy" @click="openAccountPage('password')">修改密码</button>
           <button type="button" class="quiet" :disabled="busy" @click="openAccountPage('keys')">个人模型密钥</button>
+          <button v-if="isAdmin" type="button" class="quiet" :disabled="busy" @click="openAccountPage('routes')">模型线路</button>
           <button v-if="isAdmin" type="button" class="quiet" :disabled="busy" @click="openAccountPage('admin')">账号审核</button>
           <button type="button" class="quiet" :disabled="busy" @click="closeAccountMenu(); logout()">退出</button>
         </div>
       </details>
     </nav>
     <div v-if="view === 'workspace' && !platformApproved" class="subpanel">公共模型额度未开通，仍可管理档案并使用个人模型密钥。 <button type="button" class="quiet" @click="openAccountPage('keys')">配置个人模型密钥</button></div>
-    <IndicatorStandards v-if="view === 'standards' || accountFromStandards" v-show="view === 'standards'" :admin="isAdmin" :reports="reports"
+    <IndicatorStandards v-if="view === 'standards' || accountFromStandards" v-show="view === 'standards'" :admin="isAdmin" :active="view === 'standards'" :reports="reports"
       :providers="providers" :provider-label="providerLabel" :sex="selectedSex" :rule-source="ruleSource" :api="api" :save-standard="saveStandard" />
     <div v-if="view === 'workspace'" id="workspace">
       <nav class="workspace-toolbar">
@@ -1273,17 +1301,18 @@ function printReport() {
         </details>
         <div v-if="!selected">还没有体检记录。</div>
         <p v-if="selected && detailError" role="alert">报告详情刷新失败：{{ detailError }} <button type="button" class="quiet" @click="show">重试</button></p>
+        <button v-if="reportHasPrivate" type="button" class="quiet" :aria-expanded="showPrivate" @click="showPrivate = !showPrivate">{{ showPrivate ? "收起隐私标签" : "展开隐私标签" }}</button>
         <template v-if="selectedReport && !report">
           <p v-if="!detailError" role="status">正在读取对比结果…</p>
           <table v-if="selectedReport.metrics?.length" aria-label="本次报告原值">
             <thead><tr><th>项目</th><th>本次结果</th><th>参考值</th></tr></thead>
-            <tbody><tr v-for="(metric,i) in selectedReport.metrics" :key="i">
+            <tbody><tr v-for="(metric,i) in selectedReport.metrics.filter(item => showPrivate || !item.isPrivate)" :key="i">
               <td>{{ metric.name }}</td><td>{{ val(metric) }}</td><td>{{ metric.reference || "—" }}</td>
             </tr></tbody>
           </table>
         </template>
-        <template v-for="{ name, rows } in groups" :key="name"
-          ><h2>【{{ name }}】</h2>
+        <template v-for="{ name, rows, private: isPrivateSection } in groups" :key="(isPrivateSection ? 'private-' : 'public-') + name"
+          ><h2>{{ isPrivateSection ? "隐私标签 · " : "" }}【{{ name }}】</h2>
           <table>
             <thead>
               <tr>
@@ -1416,7 +1445,7 @@ function printReport() {
         <button v-if="removalSource" type="button" @click="removeMetrics(true)">移除此文件的全部 {{ removalCount }} 项</button>
       </div>
     </dialog>
-    <BatchImport v-if="batchFiles.length && (view === 'import' || batchReviewId)" v-show="view === 'import'" ref="batchComponent" :files="batchFiles" :provider="provider" :providers="documentProviders" :provider-label="providerLabel" :api="api" :concurrency="importConcurrency"
+    <BatchImport v-if="batchFiles.length && (view === 'import' || batchReviewId)" v-show="view === 'import'" ref="batchComponent" :files="batchFiles" :provider="provider" :file-routes="fileRoutes" :provider-label="providerLabel" :api="api" :concurrency="importConcurrency"
       @back="leaveImport" @resume="resumeBatchDraft" @preview="previewFile" />
     <form v-if="view === 'import' && !batchFiles.length" id="importer" @submit.prevent="recognize">
       <button
@@ -1450,13 +1479,13 @@ function printReport() {
       </p>
       <label>识别模型
         <select v-model="provider" :disabled="reading || !importProviders.length" @change="prepareFile(!sendFile)">
-          <option v-for="p in importProviders" :key="p" :value="p">{{ providerLabel(p) }} · {{ documentProviders.includes(p) ? '文件识别' : '文字识别' }}</option>
+          <option v-for="p in importProviders" :key="p" :value="p">{{ providerLabel(p) }} · {{ sendFile ? '文件识别' : '文字识别' }}</option>
         </select>
       </label>
-      <label v-if="acceptsFiles && fileKind !== 'imaging'">识别方式
-        <select v-model="inputMode" :disabled="reading" @change="prepareFile(!sendFile)"><option value="file">文件识别（PDF 或图片）</option><option value="text">仅发送文字</option></select>
+      <label v-if="fileKind !== 'imaging' && providers.length && (selectedFile || compatibleFiles.length)">识别方式
+        <select :value="sendFile ? 'file' : 'text'" :disabled="reading" @change="selectInputMode"><option value="file">文件识别（PDF 或图片）</option><option value="text">仅发送文字</option></select>
       </label>
-      <p v-if="!importProviders.length">{{ fileKind === "imaging" ? '当前没有支持影像原件的模型。' : '尚未配置识别模型。' }}</p>
+      <p v-if="!importProviders.length">{{ sendFile ? '当前没有支持所选文件类型的模型线路。' : '尚未配置识别模型。' }}</p>
       <p v-if="selectedFile">每份文件保留原件和识别表单，可在下次登录时继续核对。</p>
       <button v-if="sendFile && selectedFile?.type === 'application/pdf' && !source" type="button" class="quiet"
         :disabled="reading" @click="prepareFile(true, true)">读取本机文字以核对</button>

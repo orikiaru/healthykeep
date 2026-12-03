@@ -70,6 +70,7 @@ OI::Coro::Task IndicatorCatalog::Refresh()
 		}
 		RequestError::Check(stStored.sSexScope == "all" || stStored.sSexScope == "male" || stStored.sSexScope == "female", 503, "指标标准库适用性别错误");
 		stStandard.sSexScope = stStored.sSexScope;
+		stStandard.bIsPrivate = stStored.bIsPrivate;
 		std::set<std::string> vKnown{Key(stStandard.sName)};
 		for (const auto& sKeyword : stStandard.vKeywords)
 		{
@@ -136,7 +137,7 @@ std::string IndicatorCatalog::CheckField(const std::string& sValue, size_t iLeng
 	return sField;
 }
 
-OI::RpcData::MetricStandard IndicatorCatalog::PrepareWrite(const OI::RpcData::StandardWrite& stWrite) const
+OI::RpcData::MetricStandard IndicatorCatalog::PrepareWrite(const OI::RpcData::StandardWrite& stWrite, bool bHasPrivacy) const
 {
 	RequestError::Check(stWrite.vUnits.size() <= 16 && stWrite.vKeywords.size() <= 128 && stWrite.vRemoveKeywords.size() <= 128, 400, "指标标准的单位或关键词过多");
 	auto sCode = CheckField(stWrite.sCode, 512, true);
@@ -186,6 +187,7 @@ OI::RpcData::MetricStandard IndicatorCatalog::PrepareWrite(const OI::RpcData::St
 	else
 	{
 		stStandard = it->second;
+		RequestError::Check(!bCreate || !bHasPrivacy || stStandard.bIsPrivate == stWrite.bIsPrivate, 409, "同名标准已存在，请编辑已有项目的隐私标记");
 		RequestError::Check(!bCreate || stWrite.sSexScope.empty() || stStandard.sSexScope == sScope, 409, "同名标准已存在，请编辑已有项目的适用性别");
 		if (!stWrite.sSexScope.empty())
 		{
@@ -194,6 +196,10 @@ OI::RpcData::MetricStandard IndicatorCatalog::PrepareWrite(const OI::RpcData::St
 		RequestError::Check((sGroup.empty() || stStandard.sGroup == sGroup) && (sName.empty() || stStandard.sName == sName) &&
 		                        (sPolicy.empty() || stStandard.sPolicy == sPolicy) && (vUnits.empty() || stStandard.vUnits == vUnits),
 		    409, "已有标准的分组、名称、单位和比较策略不能覆盖");
+	}
+	if (bHasPrivacy)
+	{
+		stStandard.bIsPrivate = stWrite.bIsPrivate;
 	}
 	std::set<std::string> vProtected{Key(stStandard.sName)};
 	auto itDefault = m_mDefaults.find(sCode);
@@ -234,7 +240,7 @@ OI::RpcData::MetricStandard IndicatorCatalog::PrepareWrite(const OI::RpcData::St
 	return stStandard;
 }
 
-OI::Coro::TaskResult<ServiceStatus> IndicatorCatalog::SaveStandard(uint64_t iActorId, const OI::RpcData::StandardWrite& stWrite, OI::RpcData::StandardCatalogResult& stResult)
+OI::Coro::TaskResult<ServiceStatus> IndicatorCatalog::SaveStandard(uint64_t iActorId, const OI::RpcData::StandardWrite& stWrite, bool bHasPrivacy, OI::RpcData::StandardCatalogResult& stResult)
 {
 	try
 	{
@@ -242,8 +248,10 @@ OI::Coro::TaskResult<ServiceStatus> IndicatorCatalog::SaveStandard(uint64_t iAct
 		for (int iAttempt = 0; iAttempt < 5; ++iAttempt)
 		{
 			co_await Refresh();
-			auto stStandard = PrepareWrite(stWrite);
-			if (m_mRules.contains(stStandard.sCode) && m_mRules.at(stStandard.sCode).vEditableKeywords == stStandard.vEditableKeywords && m_mRules.at(stStandard.sCode).sSexScope == stStandard.sSexScope)
+			auto stStandard = PrepareWrite(stWrite, bHasPrivacy);
+			const auto itExisting = m_mRules.find(stStandard.sCode);
+			if (itExisting != m_mRules.end() && itExisting->second.vEditableKeywords == stStandard.vEditableKeywords &&
+			    itExisting->second.sSexScope == stStandard.sSexScope && itExisting->second.bIsPrivate == stStandard.bIsPrivate)
 			{
 				co_await AuthService::RequireAdmin(iActorId);
 				FillStandards({}, stResult);
@@ -254,6 +262,7 @@ OI::Coro::TaskResult<ServiceStatus> IndicatorCatalog::SaveStandard(uint64_t iAct
 			stStored.sCode = stStandard.sCode;
 			stStored.vKeywords = stStandard.vEditableKeywords;
 			stStored.sSexScope = stStandard.sSexScope;
+			stStored.bIsPrivate = stStandard.bIsPrivate;
 			OI::Db::Batch stBatch;
 			stBatch.Add("SELECT member_id FROM accounts WHERE member_id=? AND status='approved' AND is_admin=1 FOR UPDATE", {iActorId});
 			OI::Db::BoundSql stCommand;
@@ -262,7 +271,7 @@ OI::Coro::TaskResult<ServiceStatus> IndicatorCatalog::SaveStandard(uint64_t iAct
 				const auto iRevision = m_mRevisions.at(stStandard.sCode);
 				RequestError::Check(iRevision < UINT64_MAX, 503, "指标标准版本已达到上限");
 				stStored.iRevision = iRevision + 1;
-				const auto iCode = OI::Db::BuildUpdateByKey(Row::DbTableName(), stStored, stCommand, &Row::vKeywords, &Row::sSexScope, &Row::iRevision);
+				const auto iCode = OI::Db::BuildUpdateByKey(Row::DbTableName(), stStored, stCommand, &Row::vKeywords, &Row::sSexScope, &Row::bIsPrivate, &Row::iRevision);
 				RequestError::Check(iCode == OI_OK, 500, "指标标准更新映射错误");
 				stCommand.sSql += " AND revision=? AND EXISTS (SELECT 1 FROM accounts WHERE member_id=? AND status='approved' AND is_admin=1)";
 				stCommand.vParameters.emplace_back(iRevision);

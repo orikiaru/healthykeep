@@ -17,6 +17,7 @@ describe("管理员批量归类", () => {
   after(async () => { await browser?.close(); await server?.close(); });
   async function setup(page, admin, quota = false, options = {}) {
     const standards = [{code:"fpg",group:"血糖",name:"空腹血糖",units:["mmol/L"],keywords:[],policy:"numeric",sexScope:"all"}];
+    if (options.privateTag) standards.push({code:"private",group:"合成隐私分组",name:"合成隐私标签",keywords:["模拟私密别名"],units:["U"],policy:"numeric",sexScope:"all",isPrivate:true});
     const metrics = [
       ["空腹血葡萄糖","mmol/L"], ["PR间期","ms"], ["同名项目","mg/L"], ["同名项目","mmol/L"],
       ["待建议一","mg/L"], ["待建议二","mg/L"]
@@ -46,6 +47,7 @@ describe("管理员批量归类", () => {
         if (body.name === "PR间期" && !failedSave) {failedSave=true;return route.fulfill({status:503,contentType:"text/plain",body:"保存失败"});}
         if (!body.code && !standards.some(item => item.group === body.group && item.name === body.name))
           standards.push({...body,code:"custom/" + body.name});
+        if (body.code && Object.hasOwn(body,"isPrivate")) standards.find(item => item.code === body.code).isPrivate = body.isPrivate;
         await route.fulfill({json:{standards}});
         if (options.completed && saves.length === 1) options.completed();
         return;
@@ -64,6 +66,22 @@ describe("管理员批量归类", () => {
     const page=await browser.newPage(); try {await setup(page,false); assert.equal(await page.getByRole("button",{name:"批量归类",exact:true}).count(),0);}
     finally {await page.close();}
   });
+  it("管理员展开私密标准后可审核并取消隐私标记",async () => {
+    const page = await browser.newPage();
+    try {
+      const {saves} = await setup(page,true,false,{privateTag:true});
+      const tag = page.getByText("合成隐私标签",{exact:true});
+      assert.equal(await tag.count(),0);
+      await page.getByRole("button",{name:"展开隐私标签",exact:true}).click();
+      await tag.waitFor();
+      await page.locator(".standard-row").filter({has:tag}).getByRole("button").click();
+      await page.getByLabel("隐私标签（默认折叠）").uncheck();
+      await page.getByRole("button",{name:"确认保存到标准库"}).click();
+      await tag.waitFor();
+      assert.ok(saves.some(row => row.code === "private" && row.isPrivate === false));
+      assert.equal(await page.getByRole("button",{name:"展开隐私标签",exact:true}).count(),0);
+    } finally {await page.close();}
+  });
   it("分组预览、本地建议全选、AI 同意与失败重试、逐项保存",async () => {
     const page=await browser.newPage();
     try {
@@ -74,16 +92,16 @@ describe("管理员批量归类", () => {
       const ai=page.getByRole("button",{name:/AI 推荐余项/});
       assert.equal(await ai.isDisabled(),true);
       await page.getByRole("button",{name:"选择全部可采用建议"}).click();
-      assert.equal(await row("PR间期","ms").getByRole("checkbox").isChecked(),true);
-      assert.equal(await row("空腹血葡萄糖","mmol/L").getByRole("checkbox").isChecked(),true);
-      assert.equal(await row("同名项目","mg/L").getByRole("checkbox").isChecked(),false);
-      assert.equal(await row("同名项目","mmol/L").getByRole("checkbox").isChecked(),false);
+      assert.equal(await row("PR间期","ms").getByRole("checkbox",{name:/^确认归类/}).isChecked(),true);
+      assert.equal(await row("空腹血葡萄糖","mmol/L").getByRole("checkbox",{name:/^确认归类/}).isChecked(),true);
+      assert.equal(await row("同名项目","mg/L").getByRole("checkbox",{name:/^确认归类/}).isChecked(),false);
+      assert.equal(await row("同名项目","mmol/L").getByRole("checkbox",{name:/^确认归类/}).isChecked(),false);
       await page.getByRole("checkbox",{name:/同意将余项/}).check();
       await ai.click();
       await row("待建议一","mg/L").getByText("模型暂不可用").waitFor();
       await row("待建议二","mg/L").getByText("AI 建议，请核对后勾选").waitFor();
       assert.equal(suggestions.length,4);
-      assert.equal(await row("待建议二","mg/L").getByRole("checkbox").isChecked(),false);
+      assert.equal(await row("待建议二","mg/L").getByRole("checkbox",{name:/^确认归类/}).isChecked(),false);
       await ai.click();
       await row("待建议一","mg/L").getByText("AI 建议，请核对后勾选").waitFor();
       assert.equal(suggestions.length,5);
@@ -97,7 +115,7 @@ describe("管理员批量归类", () => {
       await page.getByRole("button",{name:/确认保存所选项目/}).click();
       await page.getByText("已保存 1 项，失败 0 项",{exact:false}).waitFor();
       assert.equal(saves.length,3);
-      await row("待建议二","mg/L").getByRole("checkbox").check();
+      await row("待建议二","mg/L").getByRole("checkbox",{name:/^确认归类/}).check();
       await page.getByRole("button",{name:/确认保存所选项目/}).click();
       await page.getByText("已保存 1 项，失败 0 项",{exact:false}).waitFor();
       assert.equal(saves[3].name,"新建待建议二");
@@ -115,11 +133,11 @@ describe("管理员批量归类", () => {
       const first=page.locator(".batch-row").filter({has:page.getByRole("heading",{name:"同名项目 · mg/L · 女 · 1 次"})});
       const second=page.locator(".batch-row").filter({has:page.getByRole("heading",{name:"同名项目 · mmol/L · 女 · 1 次"})});
       await first.getByRole("combobox").first().selectOption("fpg");
-      await first.getByRole("checkbox").check();
+      await first.getByRole("checkbox",{name:/^确认归类/}).check();
       await second.getByRole("combobox").first().selectOption("#new");
       await second.getByLabel("大分组 同名项目 mmol/L").fill("合成分组");
       await second.getByLabel("标准名称 同名项目 mmol/L").fill("不同标准");
-      await second.getByRole("checkbox").check();
+      await second.getByRole("checkbox",{name:/^确认归类/}).check();
       await page.getByText(/同名项目不能分别归入不同标准/).waitFor();
       assert.equal(await page.getByRole("button",{name:/确认保存所选项目/}).isDisabled(),true);
       assert.equal(saves.length,0);
@@ -134,7 +152,7 @@ describe("管理员批量归类", () => {
       const row=page.locator(".batch-row").filter({has:page.getByRole("heading",{name:"血液黏度 · mPa · 女 · 1 次"})});
       await row.getByText("待人工选择").waitFor();
       await page.getByRole("button",{name:"选择全部可采用建议"}).click();
-      assert.equal(await row.getByRole("checkbox").isChecked(),false);
+      assert.equal(await row.getByRole("checkbox",{name:/^确认归类/}).isChecked(),false);
     } finally {await page.close();}
   });
   it("保存期间退出账号不会继续提交剩余项目",async () => {

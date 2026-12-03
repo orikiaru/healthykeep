@@ -69,6 +69,7 @@ rpcdata MetricStandardRow db(metric_standards) {
     5 [db keywords] [dbjson] vector<string> vKeywords;
     6 [db revision] uint64_t iRevision;
     7 [db sex_scope] [dbtype VARCHAR 8] string sSexScope;
+    8 [db is_private] bool bIsPrivate;
 }
 rpcdata ProviderKeyRow db(provider_keys) {
     0 [db member] [dbkey] uint64_t iMember;
@@ -118,4 +119,10 @@ rpcdata SourcePageUploadRow db(source_page_uploads) {
     1 [db member] uint64_t iMember;
     2 [db page_count] uint32_t iPageCount;
     index idx_page_upload_member(iMember,iSourceId);
+}
+
+rpcdata ProcessSecretRow db(process_secrets) {
+    0 [db name] [dbkey] [dbtype VARBINARY 32] string sName;
+    1 [db version] [dbkey] uint32_t iVersion;
+    2 [db sealed] [dbtype VARBINARY 4096] string sSealed;
 }

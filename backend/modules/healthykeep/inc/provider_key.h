@@ -10,6 +10,9 @@ struct ModelRoute
 	std::string sProvider;
 	std::string sModel;
 	std::string sApiKey;
+	std::string sUrl;
+	bool bImages = false;
+	bool bPdf = false;
 	bool bPersonal = false;
 	~ModelRoute();
 };
@@ -18,8 +21,8 @@ class ProviderKey
 {
   public:
 	static std::string Redact(std::string sText, const std::string& sKey);
-	static bool TrustedTls(const OI::Http::Request& stRequest);
-	static OI::Coro::TaskResult<ModelRoute> Resolve(uint64_t iMember, const std::string& sProvider, std::string sPlatformModel, bool bTls, bool bMetadataOnly = false);
+	static OI::Coro::TaskResult<bool> TrustedTls(const OI::Http::Request& stRequest);
+	static OI::Coro::TaskResult<ModelRoute> Resolve(uint64_t iMember, const std::string& sProvider, bool bTls, bool bMetadataOnly = false);
 	static OI::Coro::TaskResult<ServiceStatus> Manage(uint64_t iMember, bool bGateway, const std::string& sProvider, const std::string& sMethod, const OI::RpcData::ProviderKeyInput& stInput, OI::RpcData::ProviderKeyStatus& stResult);
 
   private:

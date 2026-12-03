@@ -1,18 +1,25 @@
 <script setup>
-import { reactive, ref, onBeforeUnmount } from "vue";
+import { computed, reactive, ref, watch, onBeforeUnmount } from "vue";
 import RecognitionProgress from "./RecognitionProgress.vue";
 import { prepareReportFile } from "./report-compression.js";
 import { checkedSourceFile, sourceFileTypes, storeReportSource } from "./report-source.js";
 import { queueRow, recognizeRow, runAvailable } from "../../client/src/pages/import/import-queue.js";
-import { maxReportFiles } from "../../client/src/services/report-files-types.js";
+import { maxReportFiles, providersForFiles } from "../../client/src/services/report-files-types.js";
 
-const props = defineProps({ files: Array, provider: String, providers: Array, providerLabel: Function, api: Function, concurrency: Number });
+const props = defineProps({ files: Array, provider: String, fileRoutes: Object, providerLabel: Function, api: Function, concurrency: Number });
 const emit = defineEmits(["resume", "back", "preview"]);
 const agreed = ref(false), started = ref(false), selectionError = ref("");
-const selectedProvider = ref(props.providers.includes(props.provider) ? props.provider : props.providers[0]);
+const selectedProvider = ref(props.provider);
 let nextKey = 0;
 let active = true;
 const rows = reactive(props.files.map(({ file, imaging }) => queueRow(file, ++nextKey, imaging)));
+const providers = computed(() => providersForFiles(props.fileRoutes, rows.map(row => row.file.type)));
+watch(providers, routes => {
+  if (!routes.includes(selectedProvider.value)) {
+    agreed.value = false;
+    selectedProvider.value = routes[0] || "";
+  }
+}, {immediate:true});
 
 function append(event) {
   if (started.value) return;
@@ -59,7 +66,7 @@ function pump() {
   if (active && agreed.value) runAvailable(rows, props.concurrency, run);
 }
 function start() {
-  if (started.value || !agreed.value || !props.providers.includes(selectedProvider.value)) return;
+  if (started.value || !agreed.value || !providers.value.includes(selectedProvider.value)) return;
   started.value = true;
   rows.forEach(row => { if (row.state === "ready") row.state = "queued"; });
   pump();

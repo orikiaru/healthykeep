@@ -3,6 +3,7 @@
 #include "auth.h"
 #include "indicators.h"
 #include "model_service.h"
+#include "model_routes.h"
 #include "oi_http_json.h"
 #include "oi_http.h"
 #include "oi_rpcdata_reportdraft.h"
@@ -112,26 +113,50 @@ const std::vector<OI::RpcData::CompatibleModelRoute>& CompatibleRoutes()
 }
 }
 
+std::vector<OI::RpcData::ManagedModelRoute> ModelService::BaseRoutes()
+{
+	std::vector<OI::RpcData::ManagedModelRoute> vRoutes;
+	for (const auto& sId : {std::string("DeepSeek"), std::string("GPT")})
+	{
+		OI::RpcData::ManagedModelRoute stRoute;
+		stRoute.sId = sId; stRoute.sSource = "builtin"; stRoute.bEnabled = true;
+		stRoute.sPlatformModel = sId == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_GPT_MODEL") : ServiceSettings::Environment("HEALTHYKEEP_DEEPSEEK_MODEL", "deepseek-flash");
+		stRoute.sPersonalModel = PersonalModel(sId);
+		stRoute.sPlatformUrl = RouteUrl(sId, false); stRoute.sPersonalUrl = RouteUrl(sId, true);
+		stRoute.bImages = stRoute.bPdf = SupportsDocuments(sId, true);
+		vRoutes.push_back(std::move(stRoute));
+	}
+	for (const auto& stSource : CompatibleRoutes())
+	{
+		OI::RpcData::ManagedModelRoute stRoute;
+		stRoute.sId = stSource.sId; stRoute.sSource = "static"; stRoute.bEnabled = true;
+		stRoute.sPlatformUrl = stSource.sPlatformUrl; stRoute.sPlatformModel = stSource.sPlatformModel;
+		stRoute.sPersonalUrl = stSource.sPersonalUrl; stRoute.sPersonalModel = stSource.sPersonalModel;
+		stRoute.bImages = stRoute.bPdf = stSource.bDocuments;
+		vRoutes.push_back(std::move(stRoute));
+	}
+	return vRoutes;
+}
+
 std::vector<std::string> ModelService::Providers()
 {
-	std::vector<std::string> vProviders{"DeepSeek"};
-	if (!ServiceSettings::Environment("HEALTHYKEEP_GPT_MODEL").empty())
+	std::vector<std::string> vProviders;
+	for (const auto& stRoute : ModelRoutes::All())
 	{
-		vProviders.push_back("GPT");
-	}
-	for (const auto& stRoute : CompatibleRoutes())
-	{
-		vProviders.push_back(stRoute.sId);
+		if (stRoute.bEnabled && !stRoute.sPlatformModel.empty())
+		{
+			vProviders.push_back(stRoute.sId);
+		}
 	}
 	return vProviders;
 }
 
 std::vector<std::string> ModelService::KeyProviders()
 {
-	auto vProviders = Providers();
-	if (std::find(vProviders.begin(), vProviders.end(), "GPT") == vProviders.end())
+	std::vector<std::string> vProviders;
+	for (const auto& stRoute : ModelRoutes::All())
 	{
-		vProviders.push_back("GPT");
+		vProviders.push_back(stRoute.sId);
 	}
 	return vProviders;
 }
@@ -197,6 +222,26 @@ bool ModelService::SupportsDocuments(const std::string& sProvider, bool bPersona
 		return PlatformDeepSeekFiles() || ServiceSettings::Environment("HEALTHYKEEP_DEEPSEEK_DOCUMENTS") == "1";
 	}
 	return false;
+}
+
+bool ModelService::SupportsImages(const std::string& sProvider, bool bPersonal)
+{
+	OI::RpcData::ManagedModelRoute stRoute;
+	if (ModelRoutes::Find(sProvider, stRoute) && stRoute.sSource == "dynamic")
+	{
+		return stRoute.bImages;
+	}
+	return SupportsDocuments(sProvider, bPersonal);
+}
+
+bool ModelService::SupportsPdf(const std::string& sProvider, bool bPersonal)
+{
+	OI::RpcData::ManagedModelRoute stRoute;
+	if (ModelRoutes::Find(sProvider, stRoute) && stRoute.sSource == "dynamic")
+	{
+		return stRoute.bPdf;
+	}
+	return SupportsDocuments(sProvider, bPersonal);
 }
 
 Json::Value ModelService::DecodeModelObject(std::string sText)
@@ -489,7 +534,7 @@ OI::Coro::TaskResult<std::string> ModelService::RequestModel(uint64_t iMemberId,
 
 OI::Coro::TaskResult<std::string> ModelService::SendModel(const ModelRoute& stRoute, OI::Http::Request& stRequest, std::shared_ptr<RecognitionProgress> pProgress)
 {
-	const auto sUrl = RouteUrl(stRoute.sProvider, stRoute.bPersonal);
+	const auto& sUrl = stRoute.sUrl;
 	RequestError::Check(sUrl.starts_with("https://") && !stRoute.sApiKey.empty(), 503, "模型线路需要 HTTPS 和有效密钥");
 	stRequest.vHeaders.emplace_back("Authorization", "Bearer " + stRoute.sApiKey);
 	std::shared_ptr<ModelStreamSink> pSink;
@@ -655,7 +700,7 @@ OI::Coro::TaskResult<OI::RpcData::SummaryResult> ModelService::CachedAnalysis(ui
 {
 	auto& stManager = ArchiveMgr::Instance();
 	stEntry.sProvider = stRoute.sProvider;
-	const auto sFactsFingerprint = MemberCredential::Digest(sInstruction + "|" + stRoute.sProvider + "|" + stRoute.sModel + "|" + RouteUrl(stRoute.sProvider, stRoute.bPersonal) + (stRoute.bPersonal ? "|personal" : "") + "|" + sFacts);
+	const auto sFactsFingerprint = MemberCredential::Digest(sInstruction + "|" + stRoute.sProvider + "|" + stRoute.sModel + "|" + stRoute.sUrl + (stRoute.bPersonal ? "|personal" : "") + "|" + sFacts);
 	const auto sInputFingerprint = sSelectionKey.empty() ? sFactsFingerprint : MemberCredential::Digest(sFactsFingerprint + "|" + sSelectionKey);
 	OI::RpcData::SummaryResult stResult;
 	if (eMode != AnalysisMode::Regenerate)
@@ -794,7 +839,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::AnalyzeTrend(uint64_t iMemberI
 		}
 		OI::Http::Message stMessage;
 		RequestError::Check(stMessage.SetJson(stPayload) == OI_OK, 413, "趋势数据过大，请缩小分析范围");
-		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls, bHistoryOnly);
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, bTls, bHistoryOnly);
 		OI::RpcData::AnalysisEntry stEntry;
 		stEntry.sTitle = stFacts.sName + "比对";
 		stEntry.sThroughDay = stSelection.sThroughDay;
@@ -823,7 +868,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::SuggestStandard(uint64_t iActo
 	try
 	{
 		RequestError::Check(stInput.bConsent, 400, "请确认向所选模型发送关键词和标准目录");
-		const auto stRoute = co_await ProviderKey::Resolve(iActorId, stInput.sProvider, ModelName(stInput.sProvider), bTls);
+		const auto stRoute = co_await ProviderKey::Resolve(iActorId, stInput.sProvider, bTls);
 		const auto fnValidText = [](const std::string& sText)
 		{
 			return sText.size() <= 320 && std::none_of(sText.begin(), sText.end(), [](unsigned char iByte)
@@ -866,6 +911,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::SuggestStandard(uint64_t iActo
 			stResult.sGroup = it->sGroup;
 			stResult.sName = it->sName;
 			stResult.sSexScope = it->sSexScope;
+			stResult.bIsPrivate = it->bIsPrivate;
 		}
 		else
 		{
@@ -901,26 +947,12 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::SuggestStandard(uint64_t iActo
 	}
 }
 
-std::string ModelService::ModelName(const std::string& sProvider)
-{
-	const auto vProviders = KeyProviders();
-	RequestError::Check(std::find(vProviders.begin(), vProviders.end(), sProvider) != vProviders.end(), 400, "模型未开放");
-	for (const auto& stRoute : CompatibleRoutes())
-	{
-		if (stRoute.sId == sProvider)
-		{
-			return stRoute.sPlatformModel;
-		}
-	}
-	return sProvider == "GPT" ? ServiceSettings::Environment("HEALTHYKEEP_GPT_MODEL") : ServiceSettings::Environment("HEALTHYKEEP_DEEPSEEK_MODEL", "deepseek-flash");
-}
-
 OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDraft(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress)
 {
 	try
 	{
 		RequestError::Check(stSelection.bConsent, 400, "请确认向所选模型发送报告");
-		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, bTls);
 		const auto sSource = ReportText::Trim(stSelection.sText);
 		auto iCount = std::count_if(sSource.begin(), sSource.end(), [](unsigned char iByte)
 		{
@@ -942,8 +974,8 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::ImportDocument(uint64_t iMembe
 	{
 		RequestError::Check(stSelection.bConsent, 400, "请确认向所选模型发送文件");
 		ReportFile::Validate(sMimeType, sFile);
-		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls);
-		RequestError::Check(SupportsDocuments(stRoute.sProvider, stRoute.bPersonal), 400, "所选模型未启用原件识别");
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, bTls);
+		RequestError::Check(sMimeType == "application/pdf" ? stRoute.bPdf : stRoute.bImages, 400, "所选模型未启用该文件识别");
 		if (stRoute.sProvider == "DeepSeek" && sMimeType == "application/pdf" && (stRoute.bPersonal || PlatformDeepSeekFiles()))
 		{
 			std::string sId;
@@ -992,7 +1024,7 @@ OI::Coro::TaskResult<ServiceStatus> ModelService::Summarize(uint64_t iMemberId, 
 	try
 	{
 		RequestError::Check(bHistoryOnly || stSelection.bConsent, 400, "请确认向所选模型发送文字");
-		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, ModelName(stSelection.sProvider), bTls, bHistoryOnly);
+		const auto stRoute = co_await ProviderKey::Resolve(iMemberId, stSelection.sProvider, bTls, bHistoryOnly);
 		stResult = co_await Summary(iMemberId, stRoute, GetAnalysisMode(bHistoryOnly, stSelection.bRegenerate));
 
 		co_return ServiceStatus{};

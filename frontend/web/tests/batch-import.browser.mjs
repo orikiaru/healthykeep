@@ -216,7 +216,7 @@ test("照片和 PDF 混合排队，三个名额自动补齐，离开后停止排
       if (new URL(route.request().url()).pathname === "/api/report/source/match") return route.fulfill({json:{sourceId:0}});
       const req=route.request(), path=new URL(req.url()).pathname;
       if (path === "/api/auth/token") return route.fulfill({json:{token:"fixture",admin:false}});
-      if (path === "/api/archive") return route.fulfill({json:{member:"fixture",admin:false,reports:[],providers:["DeepSeek"],documentProviders:["DeepSeek"],importConcurrency:3}});
+      if (path === "/api/archive") return route.fulfill({json:{member:"fixture",admin:false,reports:[],providers:["DeepSeek","PhotoOnly","PdfOnly"],documentProviders:["DeepSeek"],imageProviders:["DeepSeek","PhotoOnly"],pdfProviders:["DeepSeek","PdfOnly"],importConcurrency:3}});
       if (path === "/api/import/pending") return route.fulfill({json:{sources:[]}});
       if (path === "/api/analysis/history") return route.fulfill({json:{entries:[],hasMore:false}});
       if (path === "/api/report/source" && req.method() === "PUT") return route.fulfill({json:{saved:true}});
@@ -243,8 +243,10 @@ test("照片和 PDF 混合排队，三个名额自动补齐，离开后停止排
     const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXKkAAAAASUVORK5CYII=', 'base64');
     await page.locator('#importer input[type=file]').setInputFiles({name:'1.png',mimeType:'image/png',buffer:photo});
     await page.getByLabel('文件用途').selectOption('imaging');
+    assert.deepEqual(await page.locator('#importer select').filter({has:page.locator('option[value="DeepSeek"]')}).locator('option').evaluateAll(options => options.map(option => option.value)),["DeepSeek","PhotoOnly"]);
     await page.getByLabel('追加照片或 PDF').setInputFiles({name:'2.pdf',mimeType:'application/pdf',buffer:bytes});
     assert.equal(await page.locator('.batch-row').first().getByRole('checkbox').isChecked(), true);
+    assert.deepEqual(await page.locator('.batch-import select').filter({has:page.locator('option[value="DeepSeek"]')}).locator('option').evaluateAll(options => options.map(option => option.value)),["DeepSeek"]);
     await page.locator('.batch-import input[type=file]').setInputFiles([
       {name:'3.png',mimeType:'image/png',buffer:photo}, {name:'4.pdf',mimeType:'application/pdf',buffer:bytes},
       {name:'5.pdf',mimeType:'application/pdf',buffer:bytes},

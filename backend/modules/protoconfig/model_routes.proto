@@ -1,0 +1,17 @@
+rpcdata ManagedModelRoute json db(model_routes) {
+    0 [json id] [db id] [dbkey] [dbtype VARBINARY 32] string sId;
+    1 [json platformUrl] [db platform_url] [dbtype VARBINARY 2048] string sPlatformUrl;
+    2 [json platformModel] [db platform_model] [dbtype VARBINARY 255] string sPlatformModel;
+    3 [json personalUrl] [db personal_url] [dbtype VARBINARY 2048] string sPersonalUrl;
+    4 [json personalModel] [db personal_model] [dbtype VARBINARY 255] string sPersonalModel;
+    5 [json images] [db images] bool bImages;
+    6 [json pdf] [db pdf] bool bPdf;
+    7 [json enabled] [db enabled] bool bEnabled;
+    8 [json revision] [db revision] uint64_t iRevision;
+    9 [json source] [db source] [dbtype VARCHAR 16] string sSource;
+    10 [nojson] [db id_fold] [dbtype VARBINARY 32] string sIdFold;
+    uniqueindex uq_model_route_fold(sIdFold);
+}
+rpcdata ManagedModelRoutes json {
+    0 [json routes] vector<ManagedModelRoute> vRoutes;
+}

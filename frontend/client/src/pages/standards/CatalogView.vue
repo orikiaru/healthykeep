@@ -1,5 +1,5 @@
 <script setup>
-import { computed, provide, ref } from 'vue'
+import { computed, provide, ref, watch } from 'vue'
 import { request } from '../../services/session.js'
 import { useStandardCatalog } from './useStandardCatalog.js'
 import { modelOptions, policyOptions, scopeOptions, sexOptions, targetOptions } from './editor-options.js'
@@ -38,10 +38,19 @@ provide('standardActions', bridge)
 const {
   standards, mode, filter, groupFilter, rawId, inputName, inputUnit, provider, consent, suggestion,
   newTarget, target, group, name, units, policy, keywords, sexScope, subjectSex, scopeLabels,
-  removeKeywords, loading, saving, suggesting, batchBusy, message, error, policyLabels, groups,
+  removeKeywords, isPrivate, showPrivate, hasPrivate, loading, saving, suggesting, batchBusy, message, error, policyLabels, groups,
   visibleGroups, rawItems, existing, chosenKeywords, load, clearSuggestion, openMode, selectRaw,
-  selectTarget, suggest, adoptSuggestion, save,
+  selectTarget, togglePrivate, suggest, adoptSuggestion, save,
 } = useStandardCatalog(bridge, () => uni.pageScrollTo({ scrollTop: 0, duration: 0 }))
+const batchView = ref(null)
+function resetPrivate() {
+  if (showPrivate.value) togglePrivate()
+  showSuggestion.value = false
+  batchView.value?.resetPrivate()
+}
+defineExpose({ resetPrivate })
+const showSuggestion = ref(false)
+watch(suggestion, () => { showSuggestion.value = false })
 const modes = [
   { value: 'browse', label: '浏览标准库' }, { value: 'create', label: '新建标准项目' },
   { value: 'match', label: '归类检查关键词' }, { value: 'batch', label: '批量归类' },
@@ -51,11 +60,11 @@ const sections = computed(() => visibleGroups.value.map(([label, items]) => ({ l
 const rawOptions = computed(() => [{ value: '', label: '手动输入' }].concat(rawItems.value.map(item => ({
   value: item.key, label: [item.name, item.unit || '未记单位', item.day].join(' · '),
 }))))
-const targets = computed(() => targetOptions(standards.value))
+const targets = computed(() => targetOptions(standards.value.filter(item => showPrivate.value || !item.isPrivate)))
 const models = computed(() => modelOptions(bridge.providers))
 const canSave = computed(() => bridge.admin && !saving.value && !suggesting.value && !suggestion.value && target.value &&
   (mode.value !== 'match' || inputName.value.trim()) && (target.value === newTarget ? group.value.trim() && name.value.trim()
-    : chosenKeywords.value.length || removeKeywords.value.length || sexScope.value !== (existing.value?.sexScope || 'all')))
+    : chosenKeywords.value.length || removeKeywords.value.length || sexScope.value !== (existing.value?.sexScope || 'all') || isPrivate.value !== !!existing.value?.isPrivate))
 function saveBatch(result) {
   if (result?.standards) standards.value = result.standards
 }
@@ -73,19 +82,20 @@ function saveBatch(result) {
       <OptionPicker v-model="groupFilter" :options="sectionOptions" label="大分组" />
       <label class="field">搜索标准库<input v-model="filter" class="input" placeholder="分组、项目名称或关键词" /></label>
       <view v-if="!sections.length && !error" class="notice">没有符合条件的标准项目。</view>
+      <button v-if="hasPrivate" class="client-quiet" :aria-expanded="showPrivate" @click="togglePrivate">{{ showPrivate ? '收起隐私标签' : '展开隐私标签' }}</button>
       <view v-for="section in sections" :key="section.label">
         <view class="section-title">{{ section.label }}</view>
         <view v-for="item in section.items" :key="item.code" class="catalog-row">
           <view class="fill">
             <text class="bold">{{ item.name }}</text>
             <view>关键词：{{ (item.keywords || []).join('、') || '暂无' }}</view>
-            <text class="muted">{{ scopeLabels[item.sexScope || 'all'] }} · {{ policyLabels[item.policy] || item.policy }} {{ (item.units || []).join('、') }}</text>
+            <text class="muted">{{ item.isPrivate ? '隐私标签 · ' : '' }}{{ scopeLabels[item.sexScope || 'all'] }} · {{ policyLabels[item.policy] || item.policy }} {{ (item.units || []).join('、') }}</text>
           </view>
           <button v-if="archive.admin" class="client-quiet" @click="openMode('extend', item)">维护项目</button>
         </view>
       </view>
     </template>
-    <BatchView v-else-if="archive.admin && mode === 'batch'" :standards="standards" @busy="batchBusy = $event" @saved="saveBatch" @back="openMode('browse')" />
+    <BatchView v-else-if="archive.admin && mode === 'batch'" ref="batchView" :standards="standards" @busy="batchBusy = $event" @saved="saveBatch" @back="openMode('browse')" />
     <template v-else-if="archive.admin">
       <view class="heading">{{ mode === 'match' ? '归类检查关键词' : mode === 'create' ? '新建标准项目' : '维护标准项目' }}</view>
       <template v-if="mode === 'match'">
@@ -98,12 +108,18 @@ function saveBatch(result) {
           <checkbox-group @change="consent = $event.detail.value.length > 0"><label class="check"><checkbox value="yes" :checked="consent" :disabled="suggesting || saving" />同意将检查名称、单位、体检人性别和适用标准目录发送给所选模型</label></checkbox-group>
           <button class="client-quiet" :disabled="!consent || !inputName.trim() || saving || suggesting" :loading="suggesting" @click="suggest">AI 推荐标签</button>
           <view v-if="suggestion">
+            <button v-if="suggestion.isPrivate" class="client-quiet" @click="showSuggestion = !showSuggestion">{{ showSuggestion ? '收起隐私标签' : '展开隐私标签' }}</button>
+            <template v-if="!suggestion.isPrivate || showSuggestion">
             <view class="heading">{{ suggestion.code ? '推荐已有项目' : '推荐新建项目' }}</view>
             <view>{{ suggestion.group }} / {{ suggestion.name }} · {{ scopeLabels[suggestion.sexScope] }}</view>
             <view>拟加入关键词：{{ suggestion.keyword }}</view>
+            <view>隐私标签：{{ suggestion.isPrivate ? '是' : '否' }}</view>
             <view class="actions"><button class="client-primary" @click="adoptSuggestion">采用推荐</button><button class="client-quiet" @click="clearSuggestion">放弃推荐</button></view>
+            </template>
+            <button v-if="suggestion.isPrivate && !showSuggestion" class="client-quiet" @click="clearSuggestion">放弃推荐</button>
           </view>
         </view>
+        <button v-if="hasPrivate" class="client-quiet" @click="togglePrivate">{{ showPrivate ? '收起隐私标签' : '展开隐私标签' }}</button>
         <OptionPicker v-model="target" :options="targets" label="归入标准项目" :disabled="saving" @change="selectTarget" />
       </template>
       <template v-if="target === newTarget">
@@ -119,6 +135,7 @@ function saveBatch(result) {
       </checkbox-group>
       <template v-if="target">
         <OptionPicker v-model="sexScope" :options="scopeOptions" label="项目适用范围" :disabled="saving" />
+        <checkbox-group @change="isPrivate = $event.detail.value.length > 0"><label class="check"><checkbox value="yes" :checked="isPrivate" :disabled="saving" />隐私标签（默认折叠）</label></checkbox-group>
         <view v-if="mode === 'match'">拟加入原始关键词：{{ inputName }}</view>
         <label class="field">别名关键词（每行一个）<textarea class="multi" v-model="keywords" :disabled="saving" :maxlength="-1" /></label>
         <view class="muted">保存后将用于所有成员的报告。</view>

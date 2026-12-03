@@ -4,6 +4,24 @@ export const imageTypes = ['image/jpeg', 'image/png', 'image/webp']
 export const pdfType = 'application/pdf'
 export const reportTypes = [pdfType, ...imageTypes]
 
+export function documentRoutes(archive) {
+  const legacy = archive.documentProviders || []
+  return {
+    images: archive.imageProviders ?? legacy,
+    pdf: archive.pdfProviders ?? legacy,
+  }
+}
+
+export function providersForFiles(routes, types) {
+  if (!types.length) return [...new Set([...routes.images, ...routes.pdf])]
+  if (types.some(type => !reportTypes.includes(type))) return []
+  const needsPdf = types.includes(pdfType)
+  if (needsPdf && types.some(type => imageTypes.includes(type))) {
+    return routes.images.filter(id => routes.pdf.includes(id))
+  }
+  return needsPdf ? routes.pdf : routes.images
+}
+
 const mimeByExtension = { pdf: pdfType, jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }
 
 export function fileMimeType(name) {

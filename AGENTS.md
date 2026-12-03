@@ -6,6 +6,10 @@
 
 openidea 是只读依赖。业务模块的设计、生成和接入遵循上游 AGENTS.md 指向的开发文档与 module 示例，应用代码和生成产物放在 HealthyKeep 工程内。
 
+## 微信开发者工具配置
+
+任意目录下的 `project.config.json` 和 `project.private.config.json` 都是本机文件，必须由 Git 忽略，禁止强制暂存。共享配置只维护脱敏模板 `frontend/wechat/project.config.example.json`，AppID 使用 `touristappid`。示例、文档和测试只使用占位值。构建时仅在本机配置缺失时初始化，保留开发者已有设置。
+
 ## 模型凭据的硬性限制
 
 - 公共网关和成员个人 API key 只允许在输入、加密或执行请求所需的进程内存中短暂以明文出现。持久化只存经过认证加密的密文及版本，根密钥独立托管。输入框使用密码类型。保存接口只接收加密信封，查询只返回配置状态。上传所需的加密材料必须独立于存储密钥，并通过 HTTPS 签发。

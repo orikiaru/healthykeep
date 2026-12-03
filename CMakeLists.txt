@@ -27,6 +27,7 @@ set(OI_PROTO_CONFIG ${MODULES_PATH}/protoconfig)
 set(OI_PROTO_FILES
     ${OI_PROTO_CONFIG}/db.proto
     ${OI_PROTO_CONFIG}/report.proto
+    ${OI_PROTO_CONFIG}/model_routes.proto
 )
 set(PROTO_INPUTS
     ${OI_PROTO_FILES}

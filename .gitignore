@@ -1,6 +1,8 @@
 .venv/
 __pycache__/
 instance/
+# WeChat DevTools writes AppIDs and machine-specific settings at any import root.
+project.config.json
 project.private.config.json
 /frontend/wechat/miniapp/generated/
 .env

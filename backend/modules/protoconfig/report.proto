@@ -80,6 +80,7 @@ rpcdata ArchivedMetric json db(report_metrics) {
     8 [nojson] [db report_id] [dbkey] uint64_t iReportId;
     9 [nojson] [db pos] [dbkey] uint32_t iPos;
     10 [json sourcePage] [db source_page] uint32_t iSourcePage;
+    11 [json isPrivate] [nodb] bool bIsPrivate;
     index idx_metric_source(iSourceId);
 }
 rpcdata ReportSource json {
@@ -171,6 +172,7 @@ rpcdata MetricComparison json {
     5 [json delta] string sDelta;
     6 [json note] string sNote;
     7 [json policy] string sPolicy;
+    8 [json isPrivate] bool bIsPrivate;
 }
 rpcdata ArchiveResult json {
     0 [json member] string sMember;
@@ -182,6 +184,8 @@ rpcdata ArchiveResult json {
     6 [json importConcurrency] uint32_t iImportConcurrency;
     7 [json platformApproved] bool bPlatformApproved;
     8 [json keyProviders] vector<string> vKeyProviders;
+    9 [json imageProviders] vector<string> vImageProviders;
+    10 [json pdfProviders] vector<string> vPdfProviders;
 }
 rpcdata ReportResult json {
     0 [json day] string sDay;
@@ -231,6 +235,7 @@ rpcdata MetricStandard json {
     5 [json policy] string sPolicy;
     6 [json editableKeywords] vector<string> vEditableKeywords;
     7 [json sexScope] string sSexScope;
+    8 [json isPrivate] bool bIsPrivate;
 }
 rpcdata StandardCatalogResult json {
     0 [json standards] vector<MetricStandard> vStandards;
@@ -244,6 +249,7 @@ rpcdata StandardWrite json {
     5 [json policy] string sPolicy;
     6 [json removeKeywords] vector<string> vRemoveKeywords;
     7 [json sexScope] string sSexScope;
+    8 [json isPrivate] bool bIsPrivate;
 }
 rpcdata StandardSuggestionRequest json {
     0 [json name] string sName;
@@ -258,6 +264,7 @@ rpcdata StandardSuggestion json {
     2 [json name] string sName;
     3 [json keyword] string sKeyword;
     4 [json sexScope] string sSexScope;
+    5 [json isPrivate] bool bIsPrivate;
 }
 rpcdata StandardMatchFacts json {
     0 [json keyword] string sKeyword;

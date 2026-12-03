@@ -57,6 +57,7 @@ async function checkMenu(page, workspace, account, member, admin) {
   await trigger.click();
   await passwordAction.waitFor();
   assert.equal(await account.getByRole("button", { name: "账号审核" }).count(), admin ? 1 : 0);
+  assert.equal(await account.getByRole("button", { name: "模型线路", exact:true }).count(), admin ? 1 : 0);
   assert.equal(await page.getByRole("button", { name: "指标标准库", exact: true }).count(), 1);
 
   const viewportWidth = page.viewportSize().width;
@@ -110,6 +111,72 @@ describe("工作台账号菜单", () => {
     }
   });
 
+  it("正式报告和打印默认折叠隐私行，切换日期后重新折叠", async () => {
+    const page = await browser.newPage();
+    const sample = {code:"private",name:"虚构私密项目",unit:"U",value:"4.2",isPrivate:true};
+    const reports = ["2024-05-18","2023-05-18"].map((day,index) => ({id:index+1,day,sex:"unknown",metrics:[sample],sources:[]}));
+    try {
+      await mockAccountApi(page,"fixture",false);
+      await page.route("**/api/archive", route => route.fulfill({json:{member:"fixture",reports,providers:[]}}));
+      await page.route("**/api/report?*",route => route.fulfill({json:{day:reports[Number(new URL(route.request().url()).searchParams.get("id"))-1].day,
+        rows:[{section:"虚构私密分组",name:sample.name,isPrivate:true,current:sample,previous:null,note:"首次记录"}]}}));
+      await page.goto(url + "/desktop.html");
+      await page.getByLabel("账号",{exact:true}).fill("fixture");
+      await page.getByLabel("密码",{exact:true}).fill("fixture-password");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      const expand = page.getByRole("button",{name:"展开隐私标签",exact:true});
+      const row = page.locator("article").getByText(sample.name,{exact:true});
+      await expand.waitFor();
+      await page.emulateMedia({media:"print"});
+      assert.equal(await row.count(),0);
+      await page.emulateMedia({media:"screen"});
+      await expand.click();
+      await row.waitFor();
+      await page.getByLabel("体检日期").selectOption("2");
+      await expand.waitFor();
+      assert.equal(await row.count(),0);
+    } finally { await page.close(); }
+  });
+  it("管理员新增、编辑和停用模型线路，修改时使用列表的版本", async () => {
+    const page = await browser.newPage();
+    const routes = [], writes = [];
+    try {
+      await mockAccountApi(page, "fixture-admin", true);
+      await page.route("**/api/admin/model-routes*",async route => {
+        const req = route.request();
+        if (req.method() === "GET") return route.fulfill({json:{routes}});
+        const body = req.postDataJSON();
+        writes.push({method:req.method(),revision:body.revision,id:new URL(req.url()).searchParams.get("id")});
+        const saved = {...body,source:"dynamic",revision:(routes[0]?.revision || 0) + 1};
+        routes.splice(0,1,saved);
+        return route.fulfill({json:saved});
+      });
+      await page.goto(url + "/desktop.html");
+      await page.getByLabel("账号",{exact:true}).fill("fixture-admin");
+      await page.getByLabel("密码",{exact:true}).fill("fixture-password");
+      await page.getByRole("button",{name:"登录",exact:true}).click();
+      await openAccountPage(page,page.locator("details.account-menu"),"模型线路");
+      const button = name => page.getByRole("button",{name,exact:true});
+      await button("新增线路").click();
+      for (const [label,value] of [["线路 ID","SyntheticRoute"],["公共接口地址","https://example.invalid/public"],
+        ["个人接口地址","https://example.invalid/personal"],["公共模型","synthetic-a"],["个人模型","synthetic-b"]]) {
+        await page.getByLabel(label,{exact:true}).fill(value);
+      }
+      await page.getByLabel("支持图片",{exact:true}).check();
+      await button("保存线路").click();
+      const row = page.locator(".route-row").filter({hasText:"SyntheticRoute"});
+      await row.getByRole("button",{name:"编辑"}).click();
+      assert.ok(await page.getByLabel("线路 ID",{exact:true}).isDisabled());
+      await page.getByLabel("支持 PDF",{exact:true}).check();
+      await button("保存线路").click();
+      await row.getByRole("button",{name:"停用"}).click();
+      await row.getByRole("button",{name:"启用"}).waitFor();
+      assert.equal(routes[0].enabled,false);
+      assert.ok(routes[0].images && routes[0].pdf);
+      assert.deepEqual(writes,[{method:"POST",revision:0,id:null},
+        {method:"PUT",revision:1,id:"SyntheticRoute"},{method:"PUT",revision:2,id:"SyntheticRoute"}]);
+    } finally { await page.close(); }
+  });
   it("管理员从待审批选择服务档、完整权限或停用，管理员本人不显示改档按钮", async () => {
     const page = await browser.newPage();
     const applicant = {id:22,username:"fixture-applicant",status:"pending",admin:false};

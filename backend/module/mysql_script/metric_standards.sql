@@ -1,5 +1,5 @@
--- oi-mysql-history-v1 [{"columns":[{"name":"code","sql":"VARBINARY(512)","seq":0,"type":"std::string","json":false,"auto":false},{"name":"group_name","sql":"VARCHAR(80)","seq":1,"type":"std::string","json":false,"auto":false},{"name":"name","sql":"VARCHAR(80)","seq":2,"type":"std::string","json":false,"auto":false},{"name":"policy","sql":"VARCHAR(16)","seq":3,"type":"std::string","json":false,"auto":false},{"name":"units","sql":"LONGTEXT","seq":4,"type":"std::vector<std::string>","json":true,"auto":false},{"name":"keywords","sql":"LONGTEXT","seq":5,"type":"std::vector<std::string>","json":true,"auto":false},{"name":"revision","sql":"BIGINT UNSIGNED","seq":6,"type":"uint64_t","json":false,"auto":false},{"name":"sex_scope","sql":"VARCHAR(8)","seq":7,"type":"std::string","json":false,"auto":false}],"primary":["code"],"indexes":{}}]
--- oi-mysql-sha256 f4aaa315f0c1222ce59663231a10e65d4ce84b866adf3c4730ecff9245222d2b
+-- oi-mysql-history-v1 [{"columns":[{"name":"code","sql":"VARBINARY(512)","seq":0,"type":"std::string","json":false,"auto":false},{"name":"group_name","sql":"VARCHAR(80)","seq":1,"type":"std::string","json":false,"auto":false},{"name":"name","sql":"VARCHAR(80)","seq":2,"type":"std::string","json":false,"auto":false},{"name":"policy","sql":"VARCHAR(16)","seq":3,"type":"std::string","json":false,"auto":false},{"name":"units","sql":"LONGTEXT","seq":4,"type":"std::vector<std::string>","json":true,"auto":false},{"name":"keywords","sql":"LONGTEXT","seq":5,"type":"std::vector<std::string>","json":true,"auto":false},{"name":"revision","sql":"BIGINT UNSIGNED","seq":6,"type":"uint64_t","json":false,"auto":false},{"name":"sex_scope","sql":"VARCHAR(8)","seq":7,"type":"std::string","json":false,"auto":false}],"primary":["code"],"indexes":{}},{"columns":[{"name":"code","sql":"VARBINARY(512)","seq":0,"type":"std::string","json":false,"auto":false},{"name":"group_name","sql":"VARCHAR(80)","seq":1,"type":"std::string","json":false,"auto":false},{"name":"name","sql":"VARCHAR(80)","seq":2,"type":"std::string","json":false,"auto":false},{"name":"policy","sql":"VARCHAR(16)","seq":3,"type":"std::string","json":false,"auto":false},{"name":"units","sql":"LONGTEXT","seq":4,"type":"std::vector<std::string>","json":true,"auto":false},{"name":"keywords","sql":"LONGTEXT","seq":5,"type":"std::vector<std::string>","json":true,"auto":false},{"name":"revision","sql":"BIGINT UNSIGNED","seq":6,"type":"uint64_t","json":false,"auto":false},{"name":"sex_scope","sql":"VARCHAR(8)","seq":7,"type":"std::string","json":false,"auto":false},{"name":"is_private","sql":"TINYINT","seq":8,"type":"bool","json":false,"auto":false}],"primary":["code"],"indexes":{}}]
+-- oi-mysql-sha256 f689967d7710adde3a83c2a3c92268e5e3ff48a95ff132159c9447b086c3b15b
 -- Import into the target database with mysql. Keep this file under version control.
 CREATE TABLE IF NOT EXISTS `metric_standards` (
     `code` VARBINARY(512) NOT NULL,
@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS `metric_standards` (
     `keywords` LONGTEXT NOT NULL DEFAULT (0x5B5D),
     `revision` BIGINT UNSIGNED NOT NULL,
     `sex_scope` VARCHAR(8) NOT NULL,
+    `is_private` TINYINT NOT NULL,
     PRIMARY KEY (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -24,7 +25,8 @@ INSERT INTO _oi_expected_columns VALUES
     ('units', 'longtext', 0),
     ('keywords', 'longtext', 0),
     ('revision', 'bigint unsigned', 0),
-    ('sex_scope', 'varchar(8)', 0);
+    ('sex_scope', 'varchar(8)', 0),
+    ('is_private', 'tinyint', 0);
 SET @oi_error = (SELECT CONCAT('column ', c.COLUMN_NAME, ' differs from protocol')
     FROM information_schema.COLUMNS c LEFT JOIN _oi_expected_columns e ON e.name = BINARY c.COLUMN_NAME
     WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME = 'metric_standards'
@@ -60,6 +62,9 @@ SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABL
     @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `revision` BIGINT UNSIGNED NOT NULL AFTER `keywords`'));
 SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'metric_standards' AND COLUMN_NAME = 'sex_scope'),
     @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `sex_scope` VARCHAR(8) NOT NULL AFTER `revision`'));
+-- v2: columns [is_private], indexes []
+SET @oi_changes = IF(EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'metric_standards' AND COLUMN_NAME = 'is_private'),
+    @oi_changes, CONCAT_WS(', ', @oi_changes, 'ADD COLUMN `is_private` TINYINT NOT NULL AFTER `sex_scope`'));
 SET @oi_sql = IF(@oi_error IS NULL AND @oi_changes IS NOT NULL,
     CONCAT('ALTER TABLE `metric_standards` ', @oi_changes), 'DO 0');
 PREPARE oi_migration FROM @oi_sql;

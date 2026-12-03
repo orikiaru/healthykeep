@@ -7,6 +7,7 @@
 #include "oi_rpcdata_pendingimportrow.h"
 #include "oi_rpcdata_sourcefilerow.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 #include <charconv>
 #include <memory>
@@ -356,9 +357,19 @@ int32_t SourceStore::RunPdfTool(const std::string& sOriginal, uint32_t iPage, st
 	{
 		iCode = posix_spawn_file_actions_addclosefrom_np(&stActions, 3);
 	}
+	std::string sPath = "PATH=/usr/bin:/bin";
+	if (const char* pPath = std::getenv("PATH"))
+	{
+		if (*pPath)
+		{
+			sPath = std::string("PATH=") + pPath;
+		}
+	}
+	// qpdf only needs PATH. Database and process credentials stay in this process.
+	char* vEnvironment[] = {sPath.data(), nullptr};
 	if (!iCode)
 	{
-		iCode = posix_spawn(&iPid, "/usr/bin/prlimit", &stActions, nullptr, const_cast<char**>(vArgs), environ);
+		iCode = posix_spawn(&iPid, "/usr/bin/prlimit", &stActions, nullptr, const_cast<char**>(vArgs), vEnvironment);
 	}
 	posix_spawn_file_actions_destroy(&stActions);
 	if (iCode)

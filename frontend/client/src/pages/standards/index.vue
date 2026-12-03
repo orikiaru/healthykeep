@@ -1,11 +1,13 @@
 <script setup>
 import { ref } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { onHide, onLoad } from '@dcloudio/uni-app'
 import BrandHeader from '../../components/BrandHeader.vue'
 import CatalogView from './CatalogView.vue'
 import { backToArchive } from '../../services/navigation.js'
 import { request } from '../../services/session.js'
 
+const catalog = ref(null)
+onHide(() => catalog.value?.resetPrivate())
 const archive = ref(null)
 const sex = ref('unknown')
 const source = ref(null)
@@ -33,7 +35,7 @@ onLoad(query => { options = query || {}; load() })
       <view class="auth-title">指标标准库</view>
       <view v-if="error" class="auth-error">{{ error }} <button class="client-quiet" @click="load">重新读取</button></view>
       <view v-else-if="!archive">正在读取标准库…</view>
-      <CatalogView v-else :archive="archive" :sex="sex" :rule-source="source" />
+      <CatalogView v-else ref="catalog" :archive="archive" :sex="sex" :rule-source="source" />
     </view>
   </view>
 </template>

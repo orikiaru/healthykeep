@@ -8,12 +8,14 @@ set(MODULE_SRCS
         src/main.cpp
         src/auth.cpp
         src/archive.cpp
+        src/process_secret.cpp
         src/source_store.cpp
         src/metrics.cpp
         src/standards.cpp
         src/report_write.cpp
         src/deepseek_files.cpp
         src/models.cpp
+        src/model_routes.cpp
         src/recognition_stream.cpp
         src/provider_key.cpp
         src/support.cpp

@@ -16,6 +16,7 @@
 #include "oi_http_message.h"
 #include "oi_rpcdata_reportwrite.h"
 #include "oi_rpcdata_archivedreport.h"
+#include <array>
 #include <memory>
 
 class ArchiveMgr
@@ -23,6 +24,8 @@ class ArchiveMgr
   public:
 	static ArchiveMgr& Instance();
 	void Init();
+	~ArchiveMgr();
+	OI::Coro::TaskResult<std::string> LoadProcessSecret(std::string sName, uint32_t iVersion);
 	OI::Coro::Task SavePendingImport(uint64_t iMember, uint64_t iSource, const OI::RpcData::ImportResult& stDraft);
 	OI::Coro::TaskResult<ServiceStatus> PendingImports(uint64_t iMember, OI::RpcData::PendingImportList& stResult);
 	OI::Coro::TaskResult<ServiceStatus> ReadPendingImport(uint64_t iMember, uint64_t iSource, OI::RpcData::ImportResult& stResult);
@@ -76,5 +79,17 @@ class ArchiveMgr
 	static void CheckDb(int32_t iCode, const OI::Db::Error& stError);
 	OI::Coro::TaskResult<OI::RpcData::ArchivedReport> LoadForWrite(uint64_t iMemberId, uint64_t iReportId, const std::string& sDay);
 	OI::Coro::Task PersistReport(OI::RpcData::ArchivedReport& stReport, const OI::RpcData::ReportWrite& stInput, bool bChanged);
+	void KeepDatabasePassword(std::string& sPassword, OI::Mysql::Config& stConfig);
+	void PrepareProcessKey();
+	OI::Coro::Task EnsureProcessSecrets();
+	OI::Coro::Task ImportProcessSecrets();
+	OI::Coro::Task ImportEnvironmentSecret(std::string sName, uint32_t iVersion, std::string sEnvironment, int32_t iKind);
+	std::string SealProcessSecret(const std::string& sName, uint32_t iVersion, const std::string& sPlain);
+	std::string OpenProcessSecret(const std::string& sName, uint32_t iVersion, const std::string& sSealed);
+	static void DropEnvironment(const char* pName);
+	std::array<unsigned char, 32> m_vProcessKey{};
+	bool m_bProcessKey = false;
+	bool m_bSecretsReady = false;
+	bool m_bSecretsBusy = false;
 	std::unique_ptr<OI::Db::Client> m_pClient;
 };

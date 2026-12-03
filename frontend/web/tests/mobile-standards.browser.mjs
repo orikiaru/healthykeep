@@ -26,6 +26,7 @@ describe('共享页面的指标标准库', () => {
       { code: 'fpg', group: '合成分组', name: '空腹血糖', keywords: [], units: ['mmol/L'], policy: 'numeric', sexScope: 'all' },
       { code: 'fixture-male', group: '合成分组', name: '测试男性项目', keywords: [], units: ['U'], policy: 'numeric', sexScope: 'male' },
       { code: 'fixture-female', group: '合成分组', name: '测试女性项目', keywords: [], units: ['U'], policy: 'numeric', sexScope: 'female' },
+      { code: 'fixture-private', group: '合成私密分组', name: '模拟隐私项目', keywords: ['合成隐私别名'], units: ['U'], policy: 'numeric', sexScope: 'all', isPrivate:true },
     ]
     const reports = [{ id: 1, day: '2024-01-02', sex: 'female', metrics: [{ name: '空腹血葡萄糖', code: 'raw/synthetic', unit: 'mmol/L', value: '4' }] }]
     await page.route('**/api/**', async route => {
@@ -71,6 +72,13 @@ describe('共享页面的指标标准库', () => {
     try {
       const { errors, writes, suggestions, filters } = await open(page, false)
       assert.deepEqual(filters, ['female'])
+      const privacyButton = label => page.getByText(label, {exact:true}).last()
+      assert.equal(await page.getByText('模拟隐私项目', {exact:true}).count(), 0)
+      await privacyButton('展开隐私标签').click()
+      await page.getByText('模拟隐私项目', {exact:true}).waitFor()
+      await page.getByText(/关键词.*合成隐私别名/).waitFor()
+      await privacyButton('收起隐私标签').click()
+      assert.equal(await page.getByText('模拟隐私项目', {exact:true}).count(), 0)
       for (const text of ['测试男性项目', '维护项目', '新建标准项目', '批量归类', 'AI 推荐标签']) {
         assert.equal(await page.getByText(text, { exact: true }).count(), 0)
       }

@@ -159,6 +159,19 @@ void IndicatorCatalog::FilterReport(OI::RpcData::ArchivedReport& stReport, const
 	for (auto& stMetric : stReport.vMetrics)
 	{
 		stMetric.bSexRestricted = !CommonMetric(stMetric);
+		const auto it = m_mRules.find(stMetric.sCode);
+		if (it != m_mRules.end())
+		{
+			stMetric.bIsPrivate = it->second.bIsPrivate;
+		}
+		else
+		{
+			const auto vCandidates = Candidates(Key(stMetric.sName));
+			stMetric.bIsPrivate = std::any_of(vCandidates.begin(), vCandidates.end(), [this](const auto& sCode)
+			{
+				return m_mRules.at(sCode).bIsPrivate;
+			});
+		}
 	}
 }
 
@@ -596,6 +609,7 @@ std::vector<OI::RpcData::MetricComparison> IndicatorCatalog::Compare(const OI::R
 		const auto* pCurrent = mCurrent[sCode];
 		auto it = m_mRules.find(sCode);
 		OI::RpcData::MetricComparison stComparison;
+		stComparison.bIsPrivate = (pCurrent && pCurrent->bIsPrivate) || (pOld && pOld->bIsPrivate);
 		if (it == m_mRules.end())
 		{
 			stComparison.sName = pCurrent ? pCurrent->sName : pOld->sName;

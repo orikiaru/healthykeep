@@ -7,7 +7,7 @@ const { runInNewContext } = require('node:vm')
 
 const project = join(__dirname, '..')
 const read = name => readFileSync(join(project, name), 'utf8')
-const config = JSON.parse(read('project.config.json'))
+const config = JSON.parse(read('project.config.example.json'))
 const generated = name => read(join(config.miniprogramRoot, name))
 
 test('微信工具打开编译产物，首页唯一按钮进入共享登录页', () => {
@@ -32,6 +32,7 @@ test('微信工具打开编译产物，首页唯一按钮进入共享登录页',
   assert.match(panelStyle, /(?:^|;)\s*width\s*:\s*100%/)
   assert.match(generated('pages/archive/index.wxml'), /手动录入/)
   assert.doesNotMatch(generated('pages/archive/index.wxml'), /完整档案工具/)
+  assert.equal(config.appid, 'touristappid')
   assert.equal(config.setting.urlCheck, true)
 })
 

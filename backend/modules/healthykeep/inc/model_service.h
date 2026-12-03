@@ -3,6 +3,7 @@
 #include "oi_rpcdata_analysisentry.h"
 #include "recognition_stream.h"
 #include "provider_key.h"
+#include "oi_rpcdata_managedmodelroute.h"
 #include "oi_coro.h"
 #include "oi_rpcdata_modelselection.h"
 #include "oi_rpcdata_analysisrequest.h"
@@ -24,12 +25,14 @@ class ModelService
   public:
 	static constexpr uint32_t MaxConcurrentImports = 3;
 	static void InitPrompts();
+	static std::vector<OI::RpcData::ManagedModelRoute> BaseRoutes();
 	static std::vector<std::string> Providers();
 	static std::vector<std::string> KeyProviders();
-	static std::string ModelName(const std::string& sProvider);
 	static std::string PersonalModel(const std::string& sProvider);
 	static std::string RouteUrl(const std::string& sProvider, bool bPersonal);
 	static bool SupportsDocuments(const std::string& sProvider, bool bPersonal);
+	static bool SupportsImages(const std::string& sProvider, bool bPersonal);
+	static bool SupportsPdf(const std::string& sProvider, bool bPersonal);
 	static OI::Coro::TaskResult<ServiceStatus> ImportDraft(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static OI::Coro::TaskResult<ServiceStatus> ImportDocument(uint64_t iMemberId, bool bTls, const OI::RpcData::ModelSelection& stSelection, const std::string& sMimeType, const std::string& sFile, OI::RpcData::ImportResult& stResult, std::shared_ptr<RecognitionProgress> pProgress = nullptr);
 	static OI::Coro::TaskResult<ServiceStatus> Summarize(uint64_t iMemberId, bool bTls, bool bHistoryOnly, const OI::RpcData::AnalysisRequest& stSelection, OI::RpcData::SummaryResult& stResult);

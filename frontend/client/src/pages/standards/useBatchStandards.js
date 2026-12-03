@@ -16,8 +16,8 @@ export function useBatchStandards(props, emit) {
     const name = metric.name.trim(), unit = (metric.unit || "").trim(), sex = report.sex || "unknown";
     const id = JSON.stringify([name, unit, sex]);
     const old = source.get(id);
-    if (old) old.count++;
-    else source.set(id, {id, name, unit, sex, count:1});
+    if (old) { old.count++; old.sourcePrivate ||= !!metric.isPrivate; }
+    else source.set(id, {id, name, unit, sex, count:1, sourcePrivate:!!metric.isPrivate});
   }
   const unitCounts = new Map();
   for (const item of source.values()) {
@@ -43,11 +43,11 @@ export function useBatchStandards(props, emit) {
     const proposal = exact || suggestKeyword(item, props.standards);
     rows.value.push({...item, target:exact?.code || proposal?.code || (proposal ? "#new" : ""),
       group:proposal?.group || "", standardName:proposal?.name || "", policy:proposal?.policy || "numeric",
-      units:(proposal?.units || [item.unit]).join("\n"), sexScope:proposal?.sexScope || "all",
-      reliable:!!exact || (!!proposal && !!item.unit && unitCounts.get(conflictKey(item.name)).size === 1 && !!proposal.group && !!proposal.name &&
+      units:(proposal?.units || [item.unit]).join("\n"), sexScope:proposal?.sexScope || "all", isPrivate:!!item.sourcePrivate || !!proposal?.isPrivate,
+      reliable:!item.sourcePrivate && !proposal?.isPrivate && (!!exact || (!!proposal && !!item.unit && unitCounts.get(conflictKey(item.name)).size === 1 && !!proposal.group && !!proposal.name &&
         ["numeric","qualitative","pressure"].includes(proposal.policy) && (proposal.units || []).some(unit => unit.trim() === item.unit) &&
-        (!proposal.sexScope || proposal.sexScope === "all" || proposal.sexScope === item.sex)),
-      selected:!!exact, reason:exact ? "本地严格匹配，请核对" : proposal ? "本地建议，请核对后勾选" : "待人工选择",
+        (!proposal.sexScope || proposal.sexScope === "all" || proposal.sexScope === item.sex))),
+      selected:!!exact && !item.sourcePrivate && !proposal?.isPrivate, reason:exact ? "本地严格匹配，请核对" : proposal ? "本地建议，请核对后勾选" : "待人工选择",
       conflict:unitCounts.get(conflictKey(item.name)).size > 1, error:"", done:false});
   }
   // 同一份报告中若两个原始项目会归入同一标准，后台仍会保留歧义，不能自动采用。
@@ -74,7 +74,11 @@ export function useBatchStandards(props, emit) {
     return bad;
   });
   const invalid = computed(() => selected.value.some(row => !row.target || (row.target === "#new" && (!row.group.trim() || !row.standardName.trim()))));
-  function choose(row) { row.reliable = false; row.selected = false; row.error = ""; row.reason = "已手动选择，请核对后勾选"; }
+  function choose(row) {
+    const item = props.standards.find(standard => standard.code === row.target);
+    row.isPrivate = !!row.sourcePrivate || !!item?.isPrivate;
+    row.reliable = false; row.selected = false; row.error = ""; row.reason = "已手动选择，请核对后勾选";
+  }
   function setWorking(value) { working.value = value; emit("busy", value); }
   async function requestSuggestions() {
     if (!consent.value || !provider.value || working.value || !remaining.value.length) return;
@@ -91,7 +95,7 @@ export function useBatchStandards(props, emit) {
           const item = result.code && props.standards.find(standard => standard.code === result.code);
           if (result.code && !item) throw Error("推荐项目已变更，请重新打开标准库。");
           row.target = item?.code || "#new"; row.group = item?.group || result.group || "";
-          row.standardName = item?.name || result.name || ""; row.sexScope = item?.sexScope || result.sexScope || "all";
+          row.standardName = item?.name || result.name || ""; row.sexScope = item?.sexScope || result.sexScope || "all"; row.isPrivate = !!row.sourcePrivate || (item ? !!item.isPrivate : !!result.isPrivate);
           row.policy = item?.policy || "numeric"; row.units = (item?.units || [row.unit]).join("\n");
           row.reason = "AI 建议，请核对后勾选"; row.reliable = false; row.selected = false;
         } catch (error) {
@@ -112,7 +116,7 @@ export function useBatchStandards(props, emit) {
         if (lifetime.signal.aborted) break;
         const body = row.target === "#new" ? {code:"",group:row.group.trim(),name:row.standardName.trim(),policy:row.policy,
           units:distinct(row.units.split(/\r?\n/).map(value => value.trim()).filter(Boolean)).length ? distinct(row.units.split(/\r?\n/).map(value => value.trim()).filter(Boolean)) : [""],
-          sexScope:row.sexScope,keywords:[row.name]} : {code:row.target,keywords:[row.name],removeKeywords:[]};
+          sexScope:row.sexScope,isPrivate:!!row.isPrivate,keywords:[row.name]} : {code:row.target,keywords:[row.name],removeKeywords:[]};
         try {
           const result = await props.saveStandard(body, {deferRefresh:true});
           if (lifetime.signal.aborted) break;

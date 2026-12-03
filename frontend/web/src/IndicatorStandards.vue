@@ -1,9 +1,11 @@
 <script setup>
+import { ref, watch } from "vue";
 import BatchStandards from "./BatchStandards.vue";
 import { useStandardCatalog } from "../../client/src/pages/standards/useStandardCatalog.js";
 const props = defineProps({
   providerLabel: { type: Function, required: true },
   admin: Boolean,
+  active: { type: Boolean, default: true },
   ruleSource: Object,
   sex: { type: String, default: "unknown" },
   reports: { type: Array, required: true },
@@ -14,11 +16,21 @@ const props = defineProps({
 const {
   standards, mode, filter, groupFilter, rawId, inputName, inputUnit,
   provider, consent, suggestion, newTarget, target, group, name,
-  units, policy, keywords, sexScope, subjectSex, scopeLabels, removeKeywords,
+  units, policy, keywords, sexScope, subjectSex, scopeLabels, removeKeywords, isPrivate, showPrivate, hasPrivate,
   loading, saving, suggesting, batchBusy, message, error, policyLabels,
   groups, visibleGroups, rawItems, existing, chosenKeywords, load, clearSuggestion,
-  openMode, selectRaw, selectTarget, suggest, adoptSuggestion, save
+  openMode, selectRaw, selectTarget, togglePrivate, suggest, adoptSuggestion, save
 } = useStandardCatalog(props, () => window.scrollTo(0, 0));
+const batchView = ref(null);
+const showSuggestion = ref(false);
+watch(() => props.active, active => {
+  if (!active) {
+    if (showPrivate.value) togglePrivate();
+    showSuggestion.value = false;
+    batchView.value?.resetPrivate();
+  }
+});
+watch(suggestion, () => { showSuggestion.value = false; });
 </script>
 
 <template>
@@ -45,16 +57,17 @@ const {
         <label>搜索标准库<input v-model="filter" type="search" placeholder="分组、项目名称或关键词" /></label>
       </div>
       <p v-if="!visibleGroups.length && !error">没有符合条件的标准项目。</p>
+      <button v-if="hasPrivate" type="button" class="quiet" :aria-expanded="showPrivate" @click="togglePrivate">{{ showPrivate ? "收起隐私标签" : "展开隐私标签" }}</button>
       <section v-for="[section, items] in visibleGroups" :key="section" class="standards-group">
         <h2>{{ section }}</h2>
         <div v-for="item in items" :key="item.code" class="standard-row">
           <div><strong>{{ item.name }}</strong><p>关键词：{{ item.keywords?.join("、") || "暂无" }}</p>
-            <small>{{ scopeLabels[item.sexScope || 'all'] }} · {{ policyLabels[item.policy] || item.policy }}<template v-if="item.units?.filter(Boolean).length"> · {{ item.units.filter(Boolean).join("、") }}</template></small></div>
+            <small>{{ item.isPrivate ? '隐私标签 · ' : '' }}{{ scopeLabels[item.sexScope || 'all'] }} · {{ policyLabels[item.policy] || item.policy }}<template v-if="item.units?.filter(Boolean).length"> · {{ item.units.filter(Boolean).join("、") }}</template></small></div>
           <button v-if="admin" type="button" class="quiet" :aria-label="'维护' + item.name + '的关键词和适用范围'" @click="openMode('extend', item)">维护项目</button>
         </div>
       </section>
     </template>
-    <BatchStandards v-else-if="admin && mode === 'batch'" :reports="reports" :standards="standards" :providers="providers"
+    <BatchStandards v-else-if="admin && mode === 'batch'" ref="batchView" :reports="reports" :standards="standards" :providers="providers"
       :provider-label="providerLabel" :api="api" :save-standard="saveStandard" @back="openMode('browse')"
       @busy="batchBusy = $event" @saved="standards = $event.standards || standards" />
     <form v-else-if="admin" class="standard-form" @submit.prevent="save">
@@ -84,14 +97,19 @@ const {
               {{ suggesting ? "正在推荐…" : "AI 推荐标签" }}</button>
             <p v-else>尚未配置推荐模型，可以手动选择归类。</p>
             <div v-if="suggestion" class="standard-candidate" aria-live="polite">
+              <button v-if="suggestion.isPrivate" type="button" class="quiet" @click="showSuggestion = !showSuggestion">{{ showSuggestion ? "收起隐私标签" : "展开隐私标签" }}</button>
+              <template v-if="!suggestion.isPrivate || showSuggestion">
               <h3>AI 推荐{{ suggestion.code ? "已有项目" : "新建项目" }}</h3>
               <dl><dt>大分组</dt><dd>{{ suggestion.group }}</dd><dt>标准小项目</dt><dd>{{ suggestion.name }}</dd>
-                <dt>适用范围</dt><dd>{{ scopeLabels[suggestion.sexScope] }}</dd>
+                <dt>适用范围</dt><dd>{{ scopeLabels[suggestion.sexScope] }}</dd><dt>隐私标签</dt><dd>{{ suggestion.isPrivate ? "是" : "否" }}</dd>
                 <dt>拟加入关键词</dt><dd>{{ suggestion.keyword }}</dd></dl>
               <button type="button" @click="adoptSuggestion">采用推荐</button>
               <button type="button" class="quiet" @click="clearSuggestion">放弃推荐</button>
+              </template>
+              <button v-if="suggestion.isPrivate && !showSuggestion" type="button" class="quiet" @click="clearSuggestion">放弃推荐</button>
             </div>
           </div>
+          <button v-if="hasPrivate" type="button" class="quiet" @click="togglePrivate">{{ showPrivate ? "收起隐私标签" : "展开隐私标签" }}</button>
           <label>归入标准项目<select v-model="target" aria-label="归入标准项目" required @change="selectTarget">
             <option value="" disabled>请选择已有项目或新建项目</option><option :value="newTarget">新建标准项目</option>
             <optgroup v-for="[section, items] in groups" :key="section" :label="section">
@@ -122,11 +140,12 @@ const {
           <label>项目适用范围<select v-model="sexScope">
             <option v-for="(label, key) in scopeLabels" :key="key" :value="key">{{ label }}</option>
           </select></label>
+          <label><input v-model="isPrivate" type="checkbox" />隐私标签（默认折叠）</label>
           <p v-if="mode === 'match'">拟加入原始关键词：<strong>{{ inputName }}</strong></p>
           <label>{{ mode === 'match' ? '其他别名关键词（每行一个，选填）' : '别名关键词（每行一个）' }}
             <textarea v-model="keywords" rows="3"></textarea></label>
           <p>保存后将用于所有成员的报告。请核对检查部位、标本和测量条件等限定词。</p>
-          <button type="submit" :disabled="saving || suggesting || !!suggestion || (!chosenKeywords.length && !removeKeywords.length && target !== newTarget && sexScope === (existing?.sexScope || 'all'))">{{ saving ? "保存中…" : "确认保存到标准库" }}</button>
+          <button type="submit" :disabled="saving || suggesting || !!suggestion || (!chosenKeywords.length && !removeKeywords.length && target !== newTarget && sexScope === (existing?.sexScope || 'all') && isPrivate === !!existing?.isPrivate)">{{ saving ? "保存中…" : "确认保存到标准库" }}</button>
         </template>
         <button type="button" class="quiet" @click="openMode('browse')">取消</button>
       </fieldset>

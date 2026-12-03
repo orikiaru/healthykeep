@@ -35,7 +35,7 @@ mysql --database="${HEALTHYKEEP_MYSQL_DATABASE:-healthykeep}" < backend/module/m
 
 导入成功后切换业务程序。旧分析正文和历史编号继续保留，重新生成成功后，新表指向该组输入的最新版本。
 
-设置业务进程环境变量：`HEALTHYKEEP_MYSQL_HOST`（默认 `127.0.0.1`）、`HEALTHYKEEP_MYSQL_PORT`（默认 `3306`）、`HEALTHYKEEP_MYSQL_DATABASE`（默认 `healthykeep`）、必填的 `HEALTHYKEEP_MYSQL_USER`、`HEALTHYKEEP_MYSQL_PASSWORD` 和可选的 `HEALTHYKEEP_MYSQL_CA`（CA 文件路径）。通过安全的环境注入方式提供密码。 Redis 地址、端口和超时在 `backend/deploy/config/healthykeep.toml` 的 `[RedisClient]` 中配置；如实例启用认证，通过安全的环境注入方式设置 `HEALTHYKEEP_REDIS_PASSWORD`。部署时应使用专用 Redis 并限制网络访问。
+设置业务进程环境变量：`HEALTHYKEEP_MYSQL_HOST`（默认 `127.0.0.1`）、`HEALTHYKEEP_MYSQL_PORT`（默认 `3306`）、`HEALTHYKEEP_MYSQL_DATABASE`（默认 `healthykeep`）、必填的 `HEALTHYKEEP_MYSQL_USER`、`HEALTHYKEEP_MYSQL_PASSWORD` 和可选的 `HEALTHYKEEP_MYSQL_CA`（CA 文件路径）。通过安全的环境注入方式提供密码。进程读入口令后从自身环境删除 `HEALTHYKEEP_MYSQL_PASSWORD`；口令只留在数据库驱动中供重连，不写入业务表。升级前先备份，并导入 `backend/module/mysql_script/process_secrets.sql`。Redis 地址、端口和超时在 `backend/deploy/config/healthykeep.toml` 的 `[RedisClient]` 中配置。如实例启用认证，在 `process_secrets` 尚无 `redis-auth` 记录时，从 `HEALTHYKEEP_REDIS_PASSWORD` 导入一次并随即从进程环境删除；已有记录以库为准，环境变量不再覆盖。部署时应使用专用 Redis 并限制网络访问。
 
 ## 账号与管理员
 
@@ -58,7 +58,7 @@ npm --prefix frontend/web run build
 node frontend/web/dev-server.mjs
 ```
 
-浏览器打开 http://127.0.0.1:8765。该开发服务默认监听本机 8765，把 `/api/` 转发到本机 8766；可分别通过 `HEALTHYKEEP_WEB_PORT` 和 `HEALTHYKEEP_API_PORT` 调整。生产环境应部署 `frontend/web/dist` 静态资源（参见 `frontend/web/nginx.conf.example`），由 Web 入口把 `/api/` 转发至业务服务。`/` 和 `/mobile/` 打开同一个跨端页面，`/desktop.html` 打开桌面增强工具。微信开发者工具导入 `frontend/wechat`。正式设备访问通过构建时的 `VITE_API_BASE_URL` 指向有效的 HTTPS 服务，微信后台还需配置 request 合法域名。
+浏览器打开 http://127.0.0.1:8765。该开发服务默认监听本机 8765，把 `/api/` 转发到本机 8766；可分别通过 `HEALTHYKEEP_WEB_PORT` 和 `HEALTHYKEEP_API_PORT` 调整。生产环境应部署 `frontend/web/dist` 静态资源（参见 `frontend/web/nginx.conf.example`），由 Web 入口把 `/api/` 转发至业务服务。`/` 和 `/mobile/` 打开同一个跨端页面，`/desktop.html` 打开桌面增强工具。首次构建会从游客模板创建本机项目配置。微信开发者工具导入 `frontend/wechat`，已有的 AppID 和调试设置会保留。正式设备访问通过构建时的 `VITE_API_BASE_URL` 指向有效的 HTTPS 服务，微信后台还需配置 request 合法域名。
 
 ## 模型转发
 
@@ -68,7 +68,11 @@ node frontend/web/dev-server.mjs
 
 每份体检报告各自记录体检人性别（男、女或未知）。指标标准的 `sexScope` 可设为通用、男性或女性，默认通用；管理员维护适用范围。查看和匹配报告时按该份报告的性别筛选标准，未知性别使用通用标准；没有匹配标准的原始项目仍保留。未提供性别时按未知处理。
 
+标准可标为隐私标签，旧标准默认公开。AI 推荐同时给出隐私建议，管理员核对后可设为隐私或公开并确认保存；已有标准的建议沿用该标准的审核结果。标准库与报告默认折叠隐私项目，用户主动展开后才显示名称和关键词；切换页面或账号后需重新展开。
+
 管理员可以手工输入关键词和可选单位，也可以从本人的未匹配项目开始。点击「AI 推荐标签」后，服务会把关键词、单位及标准目录发给所选模型。推荐结果供管理员核对，保存后才成为全局匹配规则。关键词冲突时项目保留原名待核对。管理员也可在标准库选择「批量归类」，查看当前档案的未匹配项目，本地严格匹配项可使用「选择全部可采用建议」，逐项核对目标、单位和适用性别后确认保存。存在同名不同单位或同报告归类歧义时需人工核对；保存逐项执行，失败项可修改重试。对尚无建议的项目选择模型并明确同意后，才会逐项发送检查名称、单位、体检人性别和适用标准目录请求 AI 推荐；每项可能消耗一次额度。推荐需勾选确认后才保存，并影响所有成员共用的标准库。
+
+管理员可在账号菜单的模型线路管理中新增、修改和停用线路，分别配置平台及个人 HTTPS 端点、模型、图片和 PDF 支持。线路使用稳定 ID；普通成员只能选择已启用的线路并管理个人密钥。线路配置不保存凭据。已有数据库升级须备份后按版本增量导入生成的 `model_routes.sql` 和 `metric_standards.sql`，再统一切换业务进程。
 
 平台凭据由管理员本人通过可信 HTTPS 入口配置，接口为 `/api/admin/model-key?provider=...`，支持 GET、POST、PUT、DELETE。平台凭据单独加密保存在 `gateway_keys`，与成员的 `provider_keys` 独立；已有个人记录不会迁移为公共凭据。服务仅在进程内解密并向可信 HTTPS 上游注入授权，校验证书；不要将供应商密钥写入 nginx 配置、环境变量、命令行或日志，也不要使用旧 LiteLLM 转发示例。
 
@@ -121,9 +125,13 @@ Linux 业务进程和密钥轮换工具会禁用 core dump。使用真实凭据�
 
 个人模型密钥的服务端接口按成员和提供商隔离；已配置个人密钥时使用该线路的个人凭据，失败不会自动回退平台额度。未配置或撤销个人密钥时，仅审核通过且平台线路可用的账号可以使用平台额度；否则不能回退到平台线路。请勿在聊天中发送密钥。在 HTTPS Web 入口登录后，从右上角账号菜单进入「个人模型密钥」，选择线路后保存或撤销；模型选择处显示个人密钥或平台额度。个人密钥目录始终提供「ChatGPT (OpenAI API)」（内部线路名 GPT）；保存个人密钥后可使用，既无个人密钥也无可用平台额度时不能调用该线路。端到端验证进度见[交接记录](todo.md)。
 
-启用个人密钥需要可信 HTTPS nginx 终止客户端 TLS，业务端口只允许可信代理访问。参考 [HTTPS nginx 示例](frontend/web/nginx-byok.conf.example)：在受限权限的独立配置文件中设置 `proxy_set_header X-HealthyKeep-Tls`，值与业务进程的 `HEALTHYKEEP_TLS_PROXY_TOKEN` 一致，至少 32 字符；不得接受客户端传入的同名头。HTTP 代理必须清空该头。个人模型请求经 HTTPS 直连提供商；自定义 `HEALTHYKEEP_PERSONAL_GPT_URL` 或 `HEALTHYKEEP_PERSONAL_DEEPSEEK_URL` 时也必须使用 HTTPS。
+启用个人密钥需要可信 HTTPS nginx 终止客户端 TLS，业务端口只允许可信代理访问。参考 [HTTPS nginx 示例](frontend/web/nginx-byok.conf.example)：在受限权限的独立配置文件中设置 `proxy_set_header X-HealthyKeep-Tls`，值与 `process_secrets` 里的 `tls-proxy` 令牌一致，至少 32 字符。库中还没有该记录时，从 `HEALTHYKEEP_TLS_PROXY_TOKEN` 导入一次并删除该环境变量；已有记录以库为准。不得接受客户端传入的同名头。HTTP 代理必须清空该头。个人模型请求经 HTTPS 直连提供商；自定义 `HEALTHYKEEP_PERSONAL_GPT_URL` 或 `HEALTHYKEEP_PERSONAL_DEEPSEEK_URL` 时也必须使用 HTTPS。
 
-通过安全环境注入设置当前正整数版本 `HEALTHYKEEP_KEY_VERSION`（默认 1）和对应 `HEALTHYKEEP_KEY_MASTER_<n>`（64 位十六进制字符串）。保留所有仍被密文引用的旧版本根密钥；注册时生成的成员随机 digest 与根密钥分域派生上传和存储 AES 密钥。存储采用 AES-256-GCM，封装为 12 字节 IV、16 字节 TAG、密文，按成员和提供商关联版本。轮换时先切换所有写入进程到新版本，保留新旧根密钥，再运行 `python3 backend/tools/rotate-provider-keys.py`；工具在同一事务中重加密并核验个人表与公共表，全部成功后提交，失败回滚。运行环境需安装 Python 的 `PyMySQL` 和 `cryptography`，安全注入 `HEALTHYKEEP_KEY_VERSION`、新旧 `HEALTHYKEEP_KEY_MASTER_<n>` 和上文 MySQL 环境变量（可选 CA）；备份并确认所有记录已迁移后再停用旧根密钥。根密钥、代理令牌和提供商密钥不得写入仓库、日志或错误输出。
+当前正整数版本 `HEALTHYKEEP_KEY_VERSION`（默认 1）仍由环境变量提供，它不是密钥。对应的 `HEALTHYKEEP_KEY_MASTER_<n>` 是 64 位十六进制字符串。`process_secrets` 还没有该版本的 `key-master` 记录时，业务进程导入一次：常规扫描 1 到 32，若 `HEALTHYKEEP_KEY_VERSION` 更大则再导入那一版，随后从进程环境删除；已有记录以库为准。保留所有仍被密文引用的旧版本根密钥；注册时生成的成员随机 digest 与根密钥分域派生上传和存储 AES 密钥。存储采用 AES-256-GCM，封装为 12 字节 IV、16 字节 TAG、密文，按成员和提供商关联版本。
+
+服务和轮换工具通过安全环境注入独立的 64 位十六进制随机密钥 `HEALTHYKEEP_PROCESS_WRAPPING_KEY`。此密钥应在数据库外托管并单独备份。进程凭据用该密钥分域派生的密钥加密后写入 `process_secrets`，附加数据为记录名和版本。
+
+轮换时先让所有写入进程使用新的 `HEALTHYKEEP_KEY_VERSION`，并确保新旧根密钥都已在 `process_secrets`（缺行时工具会从同名环境变量导入，不会覆盖已有行），再运行 `python3 backend/tools/rotate-provider-keys.py`。工具先单独提交根密钥导入，再在同一事务中重加密并核验个人表与公共表，全部成功后提交，失败回滚。运行环境需安装 Python 的 `PyMySQL` 和 `cryptography`，并提供 `HEALTHYKEEP_KEY_VERSION`、MySQL 环境变量（可选 CA），以及尚未入库的根密钥。备份并确认所有记录已迁移后再停用旧根密钥。根密钥、代理令牌和提供商密钥不得写入仓库、日志或错误输出。调用 `qpdf` 时子进程只收到 `PATH`。
 
 同一成员、同一天的同一规范化原名按一条指标合并：不存在则新增，已有空字段可补全，完全重复忽略。如果原值、单位或参考范围存在不同的非空值，整批返回 409，需打开原报告编辑修正。空名称行忽略；有名称但暂无结果的项目可保留待补。
 
@@ -172,7 +180,7 @@ npm --prefix frontend/client run build:mp-weixin
 npm --prefix frontend/client run build:app
 ```
 
-Web 构建将 H5 和桌面工具一起放入 `frontend/web/dist`。微信代码生成至 `frontend/wechat/miniapp/generated`，微信开发者工具导入 `frontend/wechat`。App 资源生成至 `frontend/client/dist/build/app`，签名、安装和设备验收仍需在 Android、iOS 设备完成。既有 Capacitor 工程保留给历史壳工程使用。
+Web 构建将 H5 和桌面工具一起放入 `frontend/web/dist`。微信代码生成至 `frontend/wechat/miniapp/generated`，首次构建会从游客模板创建本机项目配置。微信开发者工具导入 `frontend/wechat`，已有的 AppID 和调试设置会保留。App 资源生成至 `frontend/client/dist/build/app`，签名、安装和设备验收仍需在 Android、iOS 设备完成。既有 Capacitor 工程保留给历史壳工程使用。
 
 打包时用 `--api-base-url` 传入本次发布的 HTTPS 服务地址，支持域名和端口。下例为故意不可达的虚构域名，验收弱网或断网提示时可以直接使用。测试包、正式包和内网包分别换成设备可访问的地址。
 

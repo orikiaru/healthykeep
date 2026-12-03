@@ -8,7 +8,7 @@ export function useStandardCatalog(props, scrollToStart) {
   const newTarget = "#new";
   const target = ref(""), group = ref(""), name = ref(""), units = ref("");
   const policy = ref("numeric"), keywords = ref("");
-  const sexScope = ref("all"), subjectSex = ref("unknown");
+  const sexScope = ref("all"), subjectSex = ref("unknown"), isPrivate = ref(false), showPrivate = ref(false);
   const scopeLabels = { all: "男女通用", male: "仅男性", female: "仅女性" };
   const removeKeywords = ref([]);
   const loading = ref(false), saving = ref(false), suggesting = ref(false), batchBusy = ref(false);
@@ -19,7 +19,7 @@ export function useStandardCatalog(props, scrollToStart) {
 
   const groups = computed(() => {
     const grouped = new Map();
-    for (const item of standards.value) {
+    for (const item of standards.value.filter(item => showPrivate.value || !item.isPrivate)) {
       if (!grouped.has(item.group)) grouped.set(item.group, []);
       grouped.get(item.group).push(item);
     }
@@ -32,6 +32,7 @@ export function useStandardCatalog(props, scrollToStart) {
         [item.group, item.name, ...(item.keywords || [])].some(text => text.toLowerCase().includes(query)))])
       .filter(([, items]) => items.length);
   });
+  const hasPrivate = computed(() => standards.value.some(item => item.isPrivate));
   const rawItems = computed(() => {
     const choices = new Map();
     for (const report of props.reports) {
@@ -39,10 +40,11 @@ export function useStandardCatalog(props, scrollToStart) {
         if (!metric.code?.startsWith("raw/")) continue;
         const sex = report.sex || "unknown";
         const key = JSON.stringify([metric.name, metric.unit || "", sex]);
-        if (!choices.has(key)) choices.set(key, { key, name: metric.name, unit: metric.unit || "", sex, day: report.day });
+        if (!choices.has(key)) choices.set(key, { key, name: metric.name, unit: metric.unit || "", sex, day: report.day, isPrivate: !!metric.isPrivate });
+        else if (metric.isPrivate) choices.get(key).isPrivate = true;
       }
     }
-    return [...choices.values()];
+    return [...choices.values()].filter(item => showPrivate.value || !item.isPrivate);
   });
   const existing = computed(() => standards.value.find(item => item.code === target.value));
   function uniqueEntries(values) {
@@ -98,11 +100,13 @@ export function useStandardCatalog(props, scrollToStart) {
     removeKeywords.value = [];
     policy.value = "numeric";
     sexScope.value = "all";
+    isPrivate.value = false;
   }
   function openMode(next, item) {
     if (saving.value || batchBusy.value || (next !== "browse" && !props.admin)) return;
     clearSuggestion();
     resetTarget();
+    showPrivate.value = false;
     mode.value = next;
     rawId.value = inputName.value = inputUnit.value = "";
     provider.value = props.providers[0] || "";
@@ -112,6 +116,7 @@ export function useStandardCatalog(props, scrollToStart) {
     if (item) {
       target.value = item.code;
       sexScope.value = item.sexScope || "all";
+      isPrivate.value = !!item.isPrivate;
       scrollToStart();
     }
   }
@@ -127,9 +132,18 @@ export function useStandardCatalog(props, scrollToStart) {
     inputUnit.value = item?.unit || "";
     subjectSex.value = item?.sex || props.sex || "unknown";
   }
+  function togglePrivate() {
+    showPrivate.value = !showPrivate.value;
+    if (!showPrivate.value) {
+      if (existing.value?.isPrivate) resetTarget();
+      const selectedRaw = rawItems.value.find(item => item.key === rawId.value);
+      if (rawId.value && !selectedRaw) { rawId.value = ""; inputName.value = ""; inputUnit.value = ""; }
+    }
+  }
   function selectTarget() {
     keywords.value = "";
     sexScope.value = existing.value?.sexScope || "all";
+    isPrivate.value = !!existing.value?.isPrivate;
     if (target.value === newTarget) {
       group.value = "";
       name.value = inputName.value;
@@ -156,6 +170,7 @@ export function useStandardCatalog(props, scrollToStart) {
         code: result.code || "", group: item?.group || result.group,
         name: item?.name || result.name, keyword: result.keyword || inputName.value.trim(),
         sexScope: item?.sexScope || result.sexScope || "all",
+        isPrivate: item ? !!item.isPrivate : !!result.isPrivate,
       };
     } catch (failure) {
       if (!request.signal.aborted) error.value = failure.message;
@@ -168,6 +183,7 @@ export function useStandardCatalog(props, scrollToStart) {
     target.value = candidate.code || newTarget;
     selectTarget();
     sexScope.value = candidate.sexScope;
+    isPrivate.value = candidate.isPrivate;
     if (!candidate.code) {
       group.value = candidate.group;
       name.value = candidate.name;
@@ -187,6 +203,7 @@ export function useStandardCatalog(props, scrollToStart) {
       policy: policy.value, keywords: chosenKeywords.value,
     } : { code: target.value, keywords: chosenKeywords.value, removeKeywords: removeKeywords.value };
     if (isNew || sexScope.value !== (existing.value?.sexScope || "all")) body.sexScope = sexScope.value;
+    if (isNew || isPrivate.value !== !!existing.value?.isPrivate) body.isPrivate = isPrivate.value;
     try {
       const result = await props.saveStandard(body);
       if (lifetime.signal.aborted) return;
@@ -205,9 +222,9 @@ export function useStandardCatalog(props, scrollToStart) {
   return {
     standards, mode, filter, groupFilter, rawId, inputName, inputUnit,
     provider, consent, suggestion, newTarget, target, group, name,
-    units, policy, keywords, sexScope, subjectSex, scopeLabels, removeKeywords,
+    units, policy, keywords, sexScope, subjectSex, scopeLabels, removeKeywords, isPrivate, showPrivate, hasPrivate,
     loading, saving, suggesting, batchBusy, message, error, policyLabels,
     groups, visibleGroups, rawItems, existing, chosenKeywords, load, clearSuggestion,
-    openMode, selectRaw, selectTarget, suggest, adoptSuggestion, save
+    openMode, selectRaw, selectTarget, togglePrivate, suggest, adoptSuggestion, save
   };
 }

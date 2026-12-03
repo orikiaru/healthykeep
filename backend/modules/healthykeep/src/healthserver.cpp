@@ -1,4 +1,5 @@
 #include "healthserver.h"
+#include "model_routes.h"
 #include "app.h"
 #include "auth.h"
 #include "provider_key.h"
@@ -62,6 +63,9 @@ int32_t HealthServer::Init()
 	Register("POST", "/api/account/model-key", ManageProviderKey);
 	Register("PUT", "/api/account/model-key", ManageProviderKey);
 	Register("DELETE", "/api/account/model-key", ManageProviderKey);
+	Register("GET", "/api/admin/model-routes", ManageModelRoutes);
+	Register("POST", "/api/admin/model-routes", ManageModelRoutes);
+	Register("PUT", "/api/admin/model-routes", ManageModelRoutes);
 	Register("GET", "/api/admin/model-key", ManageProviderKey);
 	Register("POST", "/api/admin/model-key", ManageProviderKey);
 	Register("PUT", "/api/admin/model-key", ManageProviderKey);
@@ -293,7 +297,8 @@ OI::Coro::Task HealthServer::Summarize(const OI::Http::Request& stRequest, OI::H
 		OI::RpcData::AnalysisRequest stSelection;
 		RequestError::Check(stRequest.GetJson(stSelection) == OI_OK, 400, "模型请求格式错误");
 		OI::RpcData::SummaryResult stResult;
-		const auto stStatus = co_await ModelService::Summarize(iMemberId, ProviderKey::TrustedTls(stRequest), stRequest.sPath == "/api/summary/history", stSelection, stResult);
+		const bool bTls = co_await ProviderKey::TrustedTls(stRequest);
+		const auto stStatus = co_await ModelService::Summarize(iMemberId, bTls, stRequest.sPath == "/api/summary/history", stSelection, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
@@ -532,7 +537,7 @@ OI::Coro::Task HealthServer::ImportDraft(const OI::Http::Request& stRequest, OI:
 		OI::RpcData::ModelSelection stSelection;
 		OI::RpcData::ImportResult stResult;
 		ServiceStatus stStatus;
-		const bool bTls = ProviderKey::TrustedTls(stRequest);
+		const bool bTls = co_await ProviderKey::TrustedTls(stRequest);
 		std::string sMime;
 		if (stRequest.sContentType.substr(0, stRequest.sContentType.find(';')) == "application/json")
 		{
@@ -648,9 +653,12 @@ OI::Coro::Task HealthServer::SaveStandard(const OI::Http::Request& stRequest, OI
 		const auto iActorId = co_await Authenticate(stRequest, stResponse);
 		co_await AuthService::RequireAdmin(iActorId);
 		OI::RpcData::StandardWrite stWrite;
-		RequestError::Check(stRequest.GetJson(stWrite) == OI_OK, 400, "标准项目格式错误");
+		Json::Value stFields;
+		RequestError::Check(stRequest.GetJson(stFields) == OI_OK && stFields.isObject() &&
+		                        (!stFields.isMember("isPrivate") || stFields["isPrivate"].isBool()) && stWrite.FromJson(stFields),
+		    400, "标准项目格式错误");
 		OI::RpcData::StandardCatalogResult stResult;
-		const auto stStatus = co_await IndicatorCatalog::Instance().SaveStandard(iActorId, stWrite, stResult);
+		const auto stStatus = co_await IndicatorCatalog::Instance().SaveStandard(iActorId, stWrite, stFields.isMember("isPrivate"), stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
@@ -668,7 +676,8 @@ OI::Coro::Task HealthServer::SuggestStandard(const OI::Http::Request& stRequest,
 		OI::RpcData::StandardSuggestionRequest stInput;
 		RequestError::Check(stRequest.GetJson(stInput) == OI_OK, 400, "关键词请求格式错误");
 		OI::RpcData::StandardSuggestion stResult;
-		const auto stStatus = co_await ModelService::SuggestStandard(iActorId, ProviderKey::TrustedTls(stRequest), stInput, stResult);
+		const bool bTls = co_await ProviderKey::TrustedTls(stRequest);
+		const auto stStatus = co_await ModelService::SuggestStandard(iActorId, bTls, stInput, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
@@ -772,7 +781,8 @@ OI::Coro::Task HealthServer::AnalyzeTrend(const OI::Http::Request& stRequest, OI
 		const auto* pAccept = stRequest.GetHeader("Accept");
 		if (!bHistoryOnly && pAccept && *pAccept == "text/event-stream")
 		{
-			auto fnAnalyze = [iMemberId, bTls = ProviderKey::TrustedTls(stRequest), stSelection = std::move(stSelection)](OI::RpcData::SummaryResult& stResult, const std::shared_ptr<RecognitionProgress>& pStream)
+			const bool bTls = co_await ProviderKey::TrustedTls(stRequest);
+			auto fnAnalyze = [iMemberId, bTls, stSelection = std::move(stSelection)](OI::RpcData::SummaryResult& stResult, const std::shared_ptr<RecognitionProgress>& pStream)
 			{
 				return ModelService::AnalyzeTrend(iMemberId, bTls, false, stSelection, stResult, pStream);
 			};
@@ -780,7 +790,8 @@ OI::Coro::Task HealthServer::AnalyzeTrend(const OI::Http::Request& stRequest, OI
 			co_return;
 		}
 		OI::RpcData::SummaryResult stResult;
-		const auto stStatus = co_await ModelService::AnalyzeTrend(iMemberId, ProviderKey::TrustedTls(stRequest), bHistoryOnly, stSelection, stResult);
+		const bool bTls = co_await ProviderKey::TrustedTls(stRequest);
+		const auto stStatus = co_await ModelService::AnalyzeTrend(iMemberId, bTls, bHistoryOnly, stSelection, stResult);
 		Reply(stResponse, stStatus, stResult);
 	}
 	catch (const std::exception& stError)
@@ -868,11 +879,36 @@ OI::Coro::Task HealthServer::ReviewAccount(const OI::Http::Request& stRequest, O
 	}
 }
 
+OI::Coro::Task HealthServer::ManageModelRoutes(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
+{
+	try
+	{
+		const auto iMember = co_await Authenticate(stRequest, stResponse);
+		co_await AuthService::RequireAdmin(iMember);
+		if (stRequest.sMethod == "GET")
+		{
+			OI::RpcData::ManagedModelRoutes stResult;
+			const auto stStatus = co_await ModelRoutes::List(stResult);
+			Reply(stResponse, stStatus, stResult);
+		}
+		else
+		{
+			OI::RpcData::ManagedModelRoute stInput, stResult;
+			RequestError::Check(stRequest.GetJson(stInput) == OI_OK, 400, "请求格式错误");
+			const auto* pId = stRequest.mQuery.Get("id");
+			RequestError::Check(stRequest.sMethod == "POST" || (pId && !pId->empty()), 400, "缺少模型线路编号");
+			const auto stStatus = co_await ModelRoutes::Save(stRequest.sMethod == "POST", pId ? *pId : "", stInput, stResult);
+			Reply(stResponse, stStatus, stResult);
+		}
+	}
+	catch (const std::exception& stError) { ReplyError(stResponse, ServiceStatus::FromException(stError)); }
+}
+
 OI::Coro::Task HealthServer::ManageProviderKey(const OI::Http::Request& stRequest, OI::Http::Response& stResponse)
 {
 	try
 	{
-		RequestError::Check(ProviderKey::TrustedTls(stRequest), 403, "请通过 HTTPS 管理模型密钥");
+		RequestError::Check(co_await ProviderKey::TrustedTls(stRequest), 403, "请通过 HTTPS 管理模型密钥");
 		const auto iMember = co_await Authenticate(stRequest, stResponse);
 		const bool bGateway = stRequest.sPath == "/api/admin/model-key";
 		if (bGateway)

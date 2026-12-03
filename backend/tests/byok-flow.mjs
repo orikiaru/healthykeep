@@ -83,8 +83,8 @@ const compatibleCalls = [];
 let downgradeCalls = 0, releaseDowngrade;
 let downgradeGate, idleCalls = 0;
 let rejectPersonalCall = false, rejectPlatformCall = false;
-const personalSecrets = Object.fromEntries(["RouteA", "RouteB"].map(route => [route, "personal-" + randomBytes(24).toString("hex")]));
-const gatewaySecrets = Object.fromEntries(["RouteA", "RouteB"].map(route => [route, "gateway-" + randomBytes(24).toString("hex")]));
+const personalSecrets = Object.fromEntries(["RouteA", "RouteB", "RouteC"].map(route => [route, "personal-" + randomBytes(24).toString("hex")]));
+const gatewaySecrets = Object.fromEntries(["RouteA", "RouteB", "RouteC"].map(route => [route, "gateway-" + randomBytes(24).toString("hex")]));
 const upstream = https.createServer({
   cert: readFileSync(process.env.HEALTHYKEEP_PERSONAL_CA),
   key: readFileSync(process.env.TEST_TLS_KEY)
@@ -279,6 +279,52 @@ try {
     for (const method of ["GET", "POST", "DELETE"]) await call(method, target, other, undefined, 403);
   };
   const getArchive = async () => (await call("GET", "/api/archive", other)).data();
+  const adminRoutes = "/api/admin/model-routes";
+  const routeId = "RouteC", editRoute = adminRoutes + "?id=" + routeId;
+  const routeOrigin = "https://localhost:" + process.env.TEST_PERSONAL_PORT;
+  const dynamic = {id:routeId, platformUrl:routeOrigin + "/RouteC/platform", platformModel:"RouteC-platform",
+    personalUrl:routeOrigin + "/RouteC/personal", personalModel:"RouteC-personal", images:true, pdf:false, enabled:true};
+  const readRoutes = async (port = tlsPort) => (await call("GET", adminRoutes, owner, undefined, 200, port)).data().routes;
+  const readDynamic = async (port = tlsPort) => (await readRoutes(port)).find(route => route.id === routeId);
+  assert.ok((await readRoutes(personalOnlyPort)).some(route => route.id === "GPT"));
+  for (const [method,target,body] of [["GET",adminRoutes,undefined],["POST",adminRoutes,dynamic],["PUT",editRoute,dynamic]]) {
+    await call(method,target,other,body,403);
+  }
+  await call("POST",adminRoutes,owner,{...dynamic,platformUrl:"http://example.invalid/api"},400);
+  await call("POST",adminRoutes,owner,dynamic);
+  await call("POST",adminRoutes,owner,{...dynamic,id:"routec"},409);
+  let managed = await readDynamic();
+  assert.ok(managed.enabled && managed.images && !managed.pdf && managed.revision > 0);
+  assert.deepEqual(await readDynamic(personalOnlyPort),managed);
+  const oldUpload = (await call("POST",keyPath + routeId,other)).data();
+  await call("PUT",editRoute,owner,{...managed,personalUrl:routeOrigin + "/RouteC/personal-v2"});
+  await call("PUT",editRoute,owner,managed,409);
+  await call("PUT",keyPath + routeId,other,envelope(oldUpload,routeId,personalSecrets[routeId]),400);
+  managed = await readDynamic();
+  await call("PUT",editRoute,owner,{...managed,personalUrl:dynamic.personalUrl});
+  await setRouteKey(routeId);
+  managed = await readDynamic();
+  await call("PUT",editRoute,owner,{...managed,personalUrl:routeOrigin + "/RouteC/other"},409);
+  const caps = await getArchive();
+  assert.ok(caps.imageProviders.includes(routeId) && !caps.pdfProviders.includes(routeId) && !caps.documentProviders.includes(routeId));
+  const draftFile = (mime,body) => fetch("https://localhost:" + tlsPort + "/api/import/draft?provider=RouteC&consent=true",
+    {method:"POST",headers:{Authorization:"Bearer " + other,"Content-Type":mime},body});
+  assert.equal((await draftFile("application/pdf",gptPdf)).status,400);
+  assert.deepEqual(compatibleCalls,[]);
+  assert.equal((await draftFile("image/png",png)).status,200);
+  assert.deepEqual(compatibleCalls,["RouteC/personal","RouteC/personal"]);
+  await call("PUT",editRoute,owner,{...managed,enabled:false});
+  await routeDraft(routeId,other,400);
+  const disabledArchive = await getArchive();
+  for (const list of [disabledArchive.providers,disabledArchive.imageProviders,disabledArchive.pdfProviders,disabledArchive.documentProviders]) {
+    assert.ok(!list.includes(routeId));
+  }
+  assert.equal((await readDynamic(personalOnlyPort)).enabled,false);
+  assert.deepEqual(compatibleCalls,["RouteC/personal","RouteC/personal"]);
+  managed = await readDynamic();
+  await call("PUT",editRoute,owner,{...managed,enabled:true});
+  await call("DELETE",keyPath + routeId,other);
+  compatibleCalls.length = 0;
   for (const route of ["RouteA", "RouteB"]) await call("DELETE", gatewayPath + route, owner);
   assert.ok((await getArchive()).keyProviders.includes("RouteA"));
   await routeDraft("RouteA", other, 403);
@@ -465,6 +511,10 @@ try {
   await call("PUT", path, owner, input);
   assert.notEqual(readStored(), stored, "a second save needs a fresh storage IV");
   if (process.env.HK_TEST_ROTATE === "1") {
+    await setRouteKey(routeId);
+    await setGateway(routeId,gatewaySecrets[routeId]);
+    managed = await readDynamic();
+    await call("PUT",editRoute,owner,{...managed,platformUrl:routeOrigin + "/RouteC/changed"},409);
     const tool = fileURLToPath(new URL("../tools/rotate-provider-keys.py", import.meta.url));
     const beforePersonal = sql("SELECT CONCAT(member,':',provider,':',key_version,':',HEX(sealed)) FROM provider_keys ORDER BY member,provider");
     const beforeGateways = sql("SELECT CONCAT(provider,':',key_version,':',HEX(sealed)) FROM gateway_keys ORDER BY provider");
@@ -489,6 +539,16 @@ try {
     assert.equal(sql("SELECT DISTINCT key_version FROM gateway_keys"), "2");
     const afterRotation = await routeDraft("RouteB", other);
     assert.equal(afterRotation.response.status, 200);
+    assert.equal(sql("SELECT key_version FROM provider_keys WHERE provider='RouteC'"),"2");
+    assert.equal(sql("SELECT key_version FROM gateway_keys WHERE provider='RouteC'"),"2");
+    await routeDraft(routeId,other);
+    const platformCredentials = {username:"platform" + randomBytes(6).toString("hex"), password:randomBytes(24).toString("hex")};
+    await call("POST", "/api/auth/register", "", platformCredentials);
+    const platformAccount = (await call("GET", "/api/admin/accounts", owner)).data().accounts.find(row => row.username === platformCredentials.username);
+    assert.ok(platformAccount);
+    await call("POST", "/api/admin/review", owner, {id:platformAccount.id, status:"approved"});
+    await routeDraft(routeId,await login(platformCredentials));
+    assert.deepEqual(compatibleCalls.slice(-4),["RouteC/personal","RouteC/personal","RouteC/platform","RouteC/platform"]);
     console.log("PASS: stored fixture rotated to version 2; personal calls below use the new ciphertext");
   }
   const draft = (text, code, token = owner) => call("POST", "/api/import/draft", token, {provider: "GPT", consent: true, text}, code);

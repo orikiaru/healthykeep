@@ -14,6 +14,7 @@ import subprocess
 import time
 import urllib.request
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
@@ -131,7 +132,7 @@ def run(work, stack, binary):
     routes.write_text(json.dumps({"routes": [{"id": name, "platformUrl": f"https://localhost:{personal_port}/{name}/platform",
         "platformModel": f"{name}-platform", "personalUrl": f"https://localhost:{personal_port}/{name}/personal",
         "personalModel": f"{name}-personal", "documents": True} for name in ("RouteA", "RouteB")]}))
-    env.update(HEALTHYKEEP_KEY_MASTER_1=secrets.token_hex(32), HEALTHYKEEP_KEY_MASTER_2=secrets.token_hex(32),
+    env.update(HEALTHYKEEP_PROCESS_WRAPPING_KEY=secrets.token_hex(32), HEALTHYKEEP_KEY_MASTER_1=secrets.token_hex(32), HEALTHYKEEP_KEY_MASTER_2=secrets.token_hex(32),
                HEALTHYKEEP_MODEL_ROUTES=str(routes),
                TEST_MYSQL_DEFAULTS=str(client), TEST_MYSQL_SOCKET=str(mysql_socket), HEALTHYKEEP_TLS_PROXY_TOKEN=secrets.token_hex(32),
                HEALTHYKEEP_PERSONAL_CA=str(cert), TEST_TLS_KEY=str(key), NODE_EXTRA_CA_CERTS=str(cert),
@@ -182,6 +183,33 @@ def run(work, stack, binary):
         raise RuntimeError("Expected to approve one test administrator")
     check_flow("direct HTTP", api_port, env, fixture, gateway_key)
 
+    def stored_secret(name, version):
+        stored = sql("SELECT HEX(sealed) FROM process_secrets WHERE name=UNHEX('%s') AND version=%d"
+                     % (name.encode().hex(), version), database)
+        if not stored:
+            raise RuntimeError("Missing process secret")
+        blob = bytes.fromhex(stored)
+        kek = hmac.digest(env["HEALTHYKEEP_PROCESS_WRAPPING_KEY"].encode("ascii"), b"HealthyKeep/process-secret/v1", hashlib.sha256)
+        aad = f"{name}/{version}".encode("ascii")
+        ciphertext = blob[28:] + blob[12:28]
+        database_key = hmac.digest(db_password.encode("utf-8"), b"HealthyKeep/process-secret/v1", hashlib.sha256)
+        try:
+            AESGCM(database_key).decrypt(blob[:12], ciphertext, aad)
+        except InvalidTag:
+            pass
+        else:
+            raise RuntimeError("Database credentials unexpectedly unlocked a process secret")
+        return AESGCM(kek).decrypt(blob[:12], ciphertext, aad)
+
+    if stored_secret("key-master", 1) != env["HEALTHYKEEP_KEY_MASTER_1"].lower().encode("ascii"):
+        raise RuntimeError("Stored root key does not match the startup value")
+    if stored_secret("key-master", 2) != env["HEALTHYKEEP_KEY_MASTER_2"].lower().encode("ascii"):
+        raise RuntimeError("Stored root key does not match the startup value")
+    if stored_secret("tls-proxy", 0) != env["HEALTHYKEEP_TLS_PROXY_TOKEN"].encode("ascii"):
+        raise RuntimeError("Stored TLS proxy token does not match the startup value")
+    if sql("SELECT COUNT(*) FROM process_secrets WHERE name=UNHEX('%s')" % "redis-auth".encode().hex(), database) != "0":
+        raise RuntimeError("Unexpected Redis credential row")
+
     site = (ROOT / "frontend/web/nginx.conf.example").read_text()
     if site.count("proxy_pass http://127.0.0.1:8766;") != 1:
         raise RuntimeError("Cannot locate the HealthyKeep upstream in the nginx example")
@@ -198,6 +226,9 @@ def run(work, stack, binary):
         f"{temp_paths}\nserver {{listen {HOST}:{proxy_port};\n{site}\n}} {tls_server} {personal_server} }}\n")
     stack.enter_context(service("nginx", ["nginx", "-p", str(work) + "/", "-c", nginx_config,
                                           "-g", "daemon off;"], proxy_port, work))
+    # Both transports exercise the same fixture administrator and need a fresh allowance.
+    sql("DELETE FROM model_route_usage WHERE member=(SELECT id FROM members "
+        f"WHERE name='{username}') AND importing=0", database)
     check_flow("nginx HTTP and Redis expiry", proxy_port, env, fixture, gateway_key, ttl=True)
     sql("INSERT INTO recognition_usage(member,day,count) SELECT id,DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR),12 "
         f"FROM members WHERE name='{username}' ON DUPLICATE KEY UPDATE count=12", database)
@@ -206,6 +237,9 @@ def run(work, stack, binary):
     subprocess.run(["node", ROOT / "backend/tests/byok-flow.mjs", fixture, str(tls_port), str(proxy_port), str(byok_tls)],
                    env=env, check=True, timeout=360)
     # Search isolated runtime artifacts without printing matching content or paths.
+    needles = [gateway_key.encode("utf-8"), env["HEALTHYKEEP_PROCESS_WRAPPING_KEY"].encode("ascii"), env["HEALTHYKEEP_KEY_MASTER_1"].lower().encode("ascii"),
+               env["HEALTHYKEEP_KEY_MASTER_2"].lower().encode("ascii")]
+    overlap = max(len(item) for item in needles) - 1
     for artifact in work.rglob("*"):
         if not artifact.is_file():
             continue
@@ -213,9 +247,9 @@ def run(work, stack, binary):
             tail = b""
             while chunk := stream.read(65536):
                 data = tail + chunk
-                if gateway_key.encode("utf-8") in data:
-                    raise RuntimeError("Synthetic gateway key leaked into a runtime artifact")
-                tail = data[-len(gateway_key):]
+                if any(needle in data for needle in needles):
+                    raise RuntimeError("Synthetic credential leaked into a runtime artifact")
+                tail = data[-overlap:]
     statuses = (work / "status.log").read_text().splitlines()
     if "413 upstream=-" not in statuses or "200 upstream=200" not in statuses:
         raise RuntimeError("Missing nginx size-limit or forwarding result")

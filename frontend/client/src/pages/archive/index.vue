@@ -1,6 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import BrandHeader from '../../components/BrandHeader.vue'
 import AiProgress from '../../components/AiProgress.vue'
 import { request, forgetPassword, clearSession, restoreSession } from '../../services/session.js'
@@ -9,6 +9,8 @@ import ReportEditor from './ReportEditor.vue'
 import { previewReportFile } from '../../services/report-files.js'
 import { createAnalysisHistory } from '../../services/analysis-history.js'
 
+const metricReport = ref(null)
+onHide(() => metricReport.value?.resetPrivate())
 const archive = ref(null)
 const selectedIndex = ref(0)
 const sourcesById = computed(() => Object.fromEntries((archive.value?.reports || []).flatMap(report => (report.sources || []).map(source => [source.id, source]))))
@@ -247,6 +249,7 @@ function printReport() { window.print() }
         <view v-if="accountOpen" class="account-menu">
           <button class="client-quiet" :disabled="busy" @click="openMode('password')">修改密码</button>
           <button class="client-quiet" :disabled="busy" @click="openPage('/pages/keys/index')">个人模型密钥</button>
+          <button v-if="archive.admin" class="client-quiet" :disabled="busy" @click="openPage('/pages/routes/index')">模型线路</button>
           <button v-if="archive.admin" class="client-quiet" :disabled="busy" @click="openPage('/pages/accounts/index')">账号审核</button>
           <button class="client-quiet" :disabled="busy" @click="logout">退出</button>
         </view>
@@ -277,7 +280,7 @@ function printReport() { window.print() }
           <button class="client-quiet" @click="openPage('/pages/history/index')">查看历史记录{{ historyCount ? '（' + historyCount + '）' : '' }}</button>
           <button class="client-quiet" @click="openPage('/pages/import/index?mode=pending')">核对未确认表单{{ pendingCount ? '（' + pendingCount + '）' : '' }}</button>
         </view>
-        <MetricReport v-if="archive" :key="selectedReport?.id" :member="archive.member" :selected-report="selectedReport" :sources-by-id="sourcesById" :detail="detail" :detail-error="detailError" @retry="loadDetail" @trend="openTrend" @preview="previewSource" />
+        <MetricReport v-if="archive" ref="metricReport" :key="selectedReport?.id" :member="archive.member" :selected-report="selectedReport" :sources-by-id="sourcesById" :detail="detail" :detail-error="detailError" @retry="loadDetail" @trend="openTrend" @preview="previewSource" />
         <view v-else-if="loading" class="subpanel">正在读取体检档案…</view>
         <view v-if="archive && archive.reports.length >= 2 && archive.providers.length" class="subpanel">
           <view class="section-title">最近两次体检摘要</view>

@@ -88,12 +88,14 @@ int64_t AuthService::SessionTtlSeconds()
 
 OI::Coro::TaskResult<int32_t> AuthService::AuthenticateRedis()
 {
-	std::string sPassword = ServiceSettings::Environment("HEALTHYKEEP_REDIS_PASSWORD");
+	std::string sPassword = co_await ArchiveMgr::Instance().LoadProcessSecret("redis-auth", 0);
 	if (sPassword.empty())
 	{
 		co_return OI_OK;
 	}
-	std::vector<std::string> vCommand{"AUTH", std::move(sPassword)};
+	std::vector<std::string> vCommand{"AUTH", sPassword};
+	OPENSSL_cleanse(sPassword.data(), sPassword.size());
+	sPassword.clear();
 	auto stResult = co_await OI::Redis::CallRedis(std::move(vCommand));
 	RequestError::Check(stResult.GetRet() == OI_OK && stResult.pReply && stResult.pReply->type == REDIS_REPLY_STATUS, 503, "会话服务不可用");
 	co_return OI_OK;

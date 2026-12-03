@@ -1,5 +1,5 @@
 <script setup>
-import { computed, markRaw, ref } from 'vue'
+import { computed, markRaw, ref, watch } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import BrandHeader from '../../components/BrandHeader.vue'
 import AiProgress from '../../components/AiProgress.vue'
@@ -8,19 +8,27 @@ import { request, restoreSession } from '../../services/session.js'
 import { backToArchive } from '../../services/navigation.js'
 import { chooseReportFiles, maxReportFiles, prepareReportFile, uploadOriginal, recognizeFile, previewReportFile, readReportText, supportsTextReview } from '../../services/report-files.js'
 import { queueRow, recognizeRow, runAvailable } from './import-queue.js'
+import { documentRoutes, providersForFiles } from '../../services/report-files-types.js'
 
 const mode = ref('import')
 const rows = ref([])
-const routes = ref([])
+const fileRoutes = ref(documentRoutes({}))
+const routes = computed(() => providersForFiles(fileRoutes.value, rows.value.map(row => row.file.type)))
 const routeKeys = ref({})
-const providerIndex = ref(0)
-const provider = computed(() => routes.value[providerIndex.value] || '')
+const provider = ref('')
+const providerIndex = computed(() => Math.max(0, routes.value.indexOf(provider.value)))
 const routeNames = computed(() => routes.value.map(name => {
   const label = name === 'GPT' ? 'ChatGPT' : name
   return routeKeys.value[name] ? label + ' · ' + routeKeys.value[name] : label
 }))
 const concurrency = ref(1)
 const agreed = ref(false)
+watch(routes, available => {
+  if (!available.includes(provider.value)) {
+    provider.value = available[0] || ''
+    agreed.value = false
+  }
+})
 const choosing = ref(false)
 const started = ref(false)
 const loading = ref(false)
@@ -52,9 +60,9 @@ async function loadRoutes() {
   try {
     const data = await request('/api/archive')
     if (!live) return
-    routes.value = data.documentProviders || []
+    fileRoutes.value = documentRoutes(data)
     concurrency.value = Number.isSafeInteger(data.importConcurrency) && data.importConcurrency > 0 ? data.importConcurrency : 1
-    await Promise.all(routes.value.map(async name => {
+    await Promise.all(providersForFiles(fileRoutes.value, []).map(async name => {
       try {
         const key = await request('/api/account/model-key?provider=' + encodeURIComponent(name))
         if (live) routeKeys.value[name] = key.configured ? '个人密钥' : '平台额度'
@@ -127,7 +135,7 @@ function removeRow(row) {
   agreed.value = false
 }
 function start() {
-  if (choosing.value || started.value || !agreed.value || !provider.value || !ready.value) return
+  if (choosing.value || started.value || !agreed.value || !routes.value.includes(provider.value) || !ready.value) return
   started.value = true
   rows.value.forEach(row => { if (row.state === 'ready') row.state = 'queued' })
   pump()
@@ -251,7 +259,7 @@ function size(bytes) { return (bytes / 1024).toFixed(1) + ' KB' }
           <view v-else-if="!routes.length" class="note">当前没有可识别原件的模型线路。</view>
           <template v-else-if="rows.length">
             <view class="option">识别模型
-              <picker :range="routeNames" :value="providerIndex" :disabled="started" @change="providerIndex=Number($event.detail.value); agreed=false">
+              <picker :range="routeNames" :value="providerIndex" :disabled="started" @change="provider=routes[Number($event.detail.value)]; agreed=false">
                 <view class="picker">{{ routeNames[providerIndex] }}　⌄</view>
               </picker>
             </view>

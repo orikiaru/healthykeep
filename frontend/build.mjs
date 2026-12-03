@@ -1,3 +1,4 @@
+import { copyFileSync, constants } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { deviceOrigin } from './client/src/services/origin.mjs'
@@ -24,6 +25,15 @@ function run(project, script, args = []) {
 }
 
 if (!['web', 'h5', 'mp-weixin', 'app'].includes(target)) throw Error('请选择 web、h5、mp-weixin 或 app。')
+if (target === 'mp-weixin') {
+  const template = new URL('./wechat/project.config.example.json', import.meta.url)
+  const local = new URL('./wechat/project.config.json', import.meta.url)
+  try {
+    copyFileSync(template, local, constants.COPYFILE_EXCL)
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+  }
+}
 const platform = target === 'web' ? 'h5' : target
 const customOutput = buildArgs.some(arg => arg === '--outDir' || arg.startsWith('--outDir='))
 const output = platform === 'mp-weixin' && !customOutput ? ['--outDir', '../wechat/miniapp/generated'] : []
